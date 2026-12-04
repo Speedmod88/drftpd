@@ -29,7 +29,6 @@ import org.drftpd.master.vfs.DirectoryHandle;
 import org.drftpd.master.vfs.FileHandle;
 import org.drftpd.master.vfs.InodeHandle;
 import org.drftpd.zipscript.common.mp3.AsyncResponseMP3Info;
-import org.drftpd.zipscript.common.mp3.ID3Tag;
 import org.drftpd.zipscript.common.mp3.MP3Info;
 import org.drftpd.zipscript.master.mp3.event.MP3Event;
 import org.drftpd.zipscript.master.mp3.ZipscriptMP3Issuer;
@@ -45,6 +44,11 @@ public class ZipscriptVFSDataMP3 {
 
     private static final Logger logger = LogManager.getLogger(ZipscriptVFSDataMP3.class);
 
+    private static final Object[] DIRECTORY_LOCKS = new Object[64];
+    static {
+        for (int i = 0; i < DIRECTORY_LOCKS.length; i++) DIRECTORY_LOCKS[i] = new Object();
+    }
+
     private final InodeHandle _inode;
 
     public ZipscriptVFSDataMP3(InodeHandle inode) {
@@ -52,19 +56,17 @@ public class ZipscriptVFSDataMP3 {
     }
 
     private boolean isMP3InfoValid(MP3Info mp3info) {
-        ID3Tag id3 = mp3info.getID3Tag();
-        if (id3 != null && id3.getGenre().length() > 0 && id3.getYear().length() > 0) {
-            return true;
-        }
-        return false;
+        // Audio information remains usable when optional ID3 tags are absent.
+        return mp3info != null && mp3info.getBitrate() > 0;
     }
 
     public MP3Info getMP3Info() throws IOException, NoAvailableSlaveException {
         // If this is a filehandle, we want mp3info for ALL files so it is OK if missing
         // If this is a dirhandle it means no file was processed yet which is also OK
         try {
-            if (isMP3InfoValid(getMP3InfoFromInode(_inode))) {
-                return getMP3InfoFromInode(_inode);
+            MP3Info cached = getMP3InfoFromInode(_inode);
+            if (isMP3InfoValid(cached)) {
+                return cached;
             }
         } catch (KeyNotFoundException ignore1) {}
 
@@ -143,16 +145,20 @@ public class ZipscriptVFSDataMP3 {
 
         // We check the directory here and return dir mp3info if it exists.
         // If it does not exist we set it
-        try {
-            if (isMP3InfoValid(getMP3InfoFromInode(dir))) {
-                return getMP3InfoFromInode(dir);
-            }
-        } catch (KeyNotFoundException ignore2) {}
+        // Serialize only publication, not slave reads, across handles for the same path.
+        synchronized (DIRECTORY_LOCKS[Math.floorMod(dir.getPath().hashCode(), DIRECTORY_LOCKS.length)]) {
+            try {
+                MP3Info cached = getMP3InfoFromInode(dir);
+                if (isMP3InfoValid(cached)) {
+                    return cached;
+                }
+            } catch (KeyNotFoundException ignore2) {}
 
-        if (mp3info != null) {
-            dir.addPluginMetaData(MP3Info.MP3INFO, mp3info);
-            GlobalContext.getEventService().publishAsync(new MP3Event(mp3info, dir, true));
-            return mp3info;
+            if (isMP3InfoValid(mp3info)) {
+                dir.addPluginMetaData(MP3Info.MP3INFO, mp3info);
+                GlobalContext.getEventService().publishAsync(new MP3Event(mp3info, dir, true));
+                return mp3info;
+            }
         }
         if (_inode instanceof DirectoryHandle) {
             throw new FileNotFoundException("No usable mp3 files found in directory");
