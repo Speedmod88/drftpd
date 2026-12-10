@@ -25,3 +25,4 @@ Before performing a upgrade of DrFTPD, make sure to delete the following folders
 
 Regarding the configuration files, check that you are using the new ones once the build is done.
 
+
