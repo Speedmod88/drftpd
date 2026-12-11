@@ -12,13 +12,18 @@ class WebJobHistoryTest {
     @TempDir Path root;
     @Test void savesDupeCompletionPercentagesAcrossRestart() throws Exception {
         String id = UUID.randomUUID().toString();
-        var row = new WebAdminDupe.Row("/A/Release-GRP", "release", "NOT COMPLETED", 120, false, 50, 1, 2, 5368709120L);
+        var row = new WebAdminDupe.Row("/A/Release-GRP", "release", "NOT COMPLETED", 120, false, 50, 1, 2, 5368709120L, 1790000000000L, 999);
         new WebJobHistory(root).save("alice", Map.of("id", id, "created", 123L,
-                "command", "DUPE2", "state", "completed", "dupeResults", java.util.List.of(row)));
+                "command", "DUPE2", "state", "completed", "dupeResults", java.util.List.of(row),
+                "webScoringRules", java.util.List.of(new WebAdminDupeScoring.Rule("EXAMPLE", 999))));
+        var reopened = new WebJobHistory(root).read("alice", id);
+        assertEquals(999, reopened.getAsJsonArray("webScoringRules").get(0).getAsJsonObject().get("points").getAsInt());
         var saved = new WebJobHistory(root).read("alice", id).getAsJsonArray("dupeResults").get(0).getAsJsonObject();
         assertEquals(50, saved.get("completionPercent").getAsInt());
         assertEquals(1, saved.get("completedFiles").getAsLong());
         assertEquals(5368709120L, saved.get("sizeBytes").getAsLong());
+        assertEquals(1790000000000L, saved.get("addedAt").getAsLong());
+        assertEquals(999, saved.get("webScore").getAsInt());
         assertEquals("NOT COMPLETED", saved.get("status").getAsString());
     }
     @Test void persistsAcrossInstancesAndIsolatesAccounts() throws Exception {

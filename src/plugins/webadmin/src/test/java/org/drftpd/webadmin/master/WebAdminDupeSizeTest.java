@@ -7,6 +7,17 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class WebAdminDupeSizeTest {
+    @Test void readsVfsDateWithoutSlaveRequestsAndHandlesMissingDates() throws Exception {
+        var directory = mock(DirectoryHandle.class);
+        when(directory.creationTime()).thenReturn(1790000000000L, 0L, -1L).thenThrow(new FileNotFoundException());
+        assertEquals(1790000000000L, WebAdminDupe.releaseAddedAt(directory));
+        assertNull(WebAdminDupe.releaseAddedAt(directory));
+        assertNull(WebAdminDupe.releaseAddedAt(directory));
+        assertNull(WebAdminDupe.releaseAddedAt(directory));
+        verify(directory, times(4)).creationTime();
+        verifyNoMoreInteractions(directory);
+    }
+
     @Test void readsVfsSizeWithoutSlaveRequests() throws Exception {
         var directory = mock(DirectoryHandle.class);
         when(directory.getSize()).thenReturn(5368709120L, 0L);

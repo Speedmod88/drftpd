@@ -129,7 +129,7 @@ async function showHistory() {
       const row = document.createElement("tr");
       const values = job.recovery
         ? [item.releasePath, item.file, item.status, item.source, JSON.stringify(item.local || {}), item.crc]
-        : item.key ? [item.key, item.status, Number.isInteger(item.completionPercent) ? item.completionPercent + "%" : "Unknown", dupeSize(item.sizeBytes), item.score, item.path]
+        : item.key ? [item.key, item.status, Number.isInteger(item.completionPercent) ? item.completionPercent + "%" : "Unknown", dupeSize(item.sizeBytes), item.score, item.webScore, dupeAdded(item.addedAt), item.path]
         : [item.source, item.destination, item.status];
       values.forEach(value => row.append(td(value == null ? "" : String(value))));
       rows.append(row);
@@ -736,8 +736,26 @@ function visibleDupes() {
   const min = $("#dupeFilterMin").value, max = $("#dupeFilterMax").value;
   return state.dupePaths.filter(item => (!text || (item.path + " " + item.key).toLowerCase().includes(text))
     && (!status || item.status === status)
-    && (min === "" || item.score >= Number(min)) && (max === "" || item.score <= Number(max)));
+    && (min === "" || (dupeScore(item) !== null && dupeScore(item) >= Number(min)))
+    && (max === "" || (dupeScore(item) !== null && dupeScore(item) <= Number(max))))
+    .sort((a, b) => $("#dupeFilterScore").value === "web"
+      ? a.key.localeCompare(b.key) || (dupeScore(b) ?? -Infinity) - (dupeScore(a) ?? -Infinity) || a.path.localeCompare(b.path) : 0);
 }
+
+function dupeScore(item) {
+  return $("#dupeFilterScore").value === "web" ? (Number.isInteger(item.webScore) ? item.webScore : null) : item.score;
+}
+
+function dupeAdded(value) {
+  return typeof value === "number" && value > 0 && Number.isFinite(new Date(value).getTime()) ? formatTime(value) : "Unknown";
+}
+
+function webScoringMode() { return $('input[name="dupeScoringScope"]:checked').value === "web"; }
+function updateDupeScoringControls() {
+  $("#saveDupeScores").textContent = webScoringMode() ? "Apply Web scores" : "Save shared scoring";
+  $("#saveDupeScores").disabled = !state.dupeScoring || state.dupeBusy || (webScoringMode() && !state.dupeJob);
+}
+$$('input[name="dupeScoringScope"]').forEach(input => input.addEventListener("change", updateDupeScoringControls));
 
 function dupeFilterChanged() {
   state.dupeSelected.clear();
@@ -789,7 +807,7 @@ async function loadDupeScoring() {
   } catch (error) {
     if (state.csrf && request === dupeScoringRequest) $("#dupeScoringStatus").textContent = error.message;
   } finally {
-    if (request === dupeScoringRequest) $("#saveDupeScores").disabled = !state.dupeScoring;
+    if (request === dupeScoringRequest) updateDupeScoringControls();
   }
 }
 $("#dupeScoring").addEventListener("toggle", () => {
@@ -805,6 +823,13 @@ $("#dupeScoringForm").addEventListener("submit", async event => {
     points: Number(row.querySelector(".dupe-score-points").value)
   }));
   if (!rules.length) { toast("At least one scoring rule is required."); return; }
+  if (webScoringMode()) {
+    if (!state.dupeJob || state.dupeBusy) return;
+    const result = await submitDupe({action: "rescore", scanId: state.dupeJob, rules});
+    if (result && state.csrf) $("#dupeScoringStatus").textContent = result.state === "completed"
+      ? "Web scores applied; shared rules unchanged." : "Web scoring failed.";
+    return;
+  }
   if (!await confirmAction("Save shared DUPE2 scoring?",
     "Update plugins/autofreespace.conf? These rules affect DUPE2, FIND and AutoFreeSpace after settings reload, including which completed releases automatic cleanup keeps.\n\nA backup will be saved. Existing scan results are unchanged. No reload or deletion will run now.")) return;
   const request = ++dupeScoringRequest, username = state.username, version = state.dupeScoring.version;
@@ -819,7 +844,7 @@ $("#dupeScoringForm").addEventListener("submit", async event => {
   } catch (error) {
     if (state.csrf && request === dupeScoringRequest) $("#dupeScoringStatus").textContent = error.message;
   } finally {
-    if (request === dupeScoringRequest) $("#saveDupeScores").disabled = false;
+    if (request === dupeScoringRequest) updateDupeScoringControls();
   }
 });
 
@@ -841,7 +866,7 @@ function renderDupes() {
       const heading = document.createElement("tr");
       heading.className = "dupe-group";
       const label = td(item.key);
-      label.colSpan = 6;
+      label.colSpan = 7;
       heading.append(label);
       body.append(heading);
       previousKey = item.key;
@@ -875,7 +900,10 @@ function renderDupes() {
     const size = td(dupeSize(item.sizeBytes));
     size.className = "dupe-size";
     if (typeof item.sizeBytes === "number" && item.sizeBytes >= 0) size.title = item.sizeBytes + " bytes (VFS)";
-    row.append(cell, status, completion, size, td(String(item.score)), td(path));
+    const added = td(dupeAdded(item.addedAt));
+    added.className = "dupe-added";
+    if (added.textContent !== "Unknown") added.title = new Date(item.addedAt).toISOString() + " (VFS creation time)";
+    row.append(cell, status, completion, size, td(dupeScore(item) === null ? "Unknown" : String(dupeScore(item))), added, td(path));
     body.append(row);
   }
   $("#dupePage").textContent = new Set(visible.map(item => item.key)).size + " groups - "
@@ -893,6 +921,8 @@ function renderDupes() {
   $("#verifySection").disabled = state.dupeBusy;
   $("#verifyAllSections").disabled = state.dupeBusy;
   $("#moveDupes").disabled = state.dupeBusy || !state.dupeSelected.size;
+  $("#dupeScoreHeading").textContent = $("#dupeFilterScore").value === "web" ? "Web score" : "Shared score";
+  updateDupeScoringControls();
 }
 
 async function submitDupe(payload) {
@@ -906,13 +936,15 @@ async function submitDupe(payload) {
       $("#dupeStatus").textContent = current.state;
       $("#dupeOutput").textContent = (current.output || []).join("\n") + (current.error ? "\n" + current.error : "");
     });
-    if ((payload.action === "scan" || payload.action.startsWith("verify")) && result.state === "completed") {
+    if ((payload.action === "scan" || payload.action === "rescore" || payload.action.startsWith("verify")) && result.state === "completed") {
       state.dupeJob = result.id;
       state.dupePaths = result.dupeResults || [];
       $("#dupeStatus").textContent = state.dupePaths.length + " releases; "
         + dupeGroups().length + " duplicate groups";
       state.dupeSelected.clear();
       state.dupePage = 0;
+      if (payload.action === "rescore") $("#dupeFilterScore").value = "web";
+      else $("#dupeFilterScore").value = "";
     }
     if (payload.action === "wipe" || payload.action === "move") {
       // Even partial failures invalidate the review; never repeat a destructive job automatically.
@@ -920,6 +952,7 @@ async function submitDupe(payload) {
       state.dupePaths = [];
       state.dupeSelected.clear();
     }
+    return result;
   } catch (error) {
     $("#dupeStatus").textContent = error.message;
     if (payload.action === "wipe" || payload.action === "move") {

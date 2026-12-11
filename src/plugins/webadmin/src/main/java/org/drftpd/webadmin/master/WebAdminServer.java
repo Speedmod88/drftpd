@@ -574,11 +574,12 @@ final class WebAdminServer {
     private synchronized void dupe2(HttpExchange exchange, WebSessionToken session) throws IOException {
         requireMethod(exchange, "POST");
         DupePayload payload = readJson(exchange, DupePayload.class, 2 * 1024 * 1024);
-        if (payload == null || !List.of("scan", "wipe", "verify", "verify-section", "verify-all", "move").contains(payload.action == null ? "" : payload.action)) {
+        if (payload == null || !List.of("scan", "rescore", "wipe", "verify", "verify-section", "verify-all", "move").contains(payload.action == null ? "" : payload.action)) {
             throw new ApiException(400, "Expected scan, verify or wipe action");
         }
         if (!settings.allowedCommands.contains("site dupe2")) throw new ApiException(403, "DUPE2 is disabled");
         boolean scan = payload.action.equals("scan");
+        boolean rescore = payload.action.equals("rescore");
         boolean bulk = payload.action.equals("verify-section") || payload.action.equals("verify-all");
         boolean verify = payload.action.equals("verify") || bulk;
         boolean move = payload.action.equals("move");
@@ -588,6 +589,8 @@ final class WebAdminServer {
             throw new ApiException(409, "A Dupe2 job is already running for this user");
         }
         List<String> selected = List.of();
+        List<WebAdminDupe.Row> previewRows = List.of();
+        List<WebAdminDupeScoring.Rule> previewRules = List.of();
         if (scan) {
             if (blank(payload.path)) throw new ApiException(400, "Section, directory path or release name is required");
             if (payload.path.startsWith("/")) SrrdbRecovery.validatePath(payload.path);
@@ -597,8 +600,8 @@ final class WebAdminServer {
             if (!"verify-scope".equals(payload.confirm)) throw new ApiException(400, "Background scan confirmation required");
             if (payload.action.equals("verify-section") && blank(payload.path)) throw new ApiException(400, "Choose a section");
         } else {
-            if (!verify && !(move ? "move-selected" : "wipe-any-status").equals(payload.confirm)) throw new ApiException(400, "Explicit confirmation required");
-            if (!verify && !move && !settings.allowedCommands.contains("site wipe")) throw new ApiException(403, "WIPE is disabled");
+            if (!rescore && !verify && !(move ? "move-selected" : "wipe-any-status").equals(payload.confirm)) throw new ApiException(400, "Explicit confirmation required");
+            if (!rescore && !verify && !move && !settings.allowedCommands.contains("site wipe")) throw new ApiException(403, "WIPE is disabled");
             if (move) {
                 if (blank(payload.destination)) throw new ApiException(400, "Destination is required");
                 SrrdbRecovery.validatePath(payload.destination);
@@ -606,13 +609,20 @@ final class WebAdminServer {
             CommandJob source = payload.scanId == null ? null : jobs.get(payload.scanId);
             if (source == null || !source.dupeScan || !source.username.equals(session.username)
                     || !source.state.equals("completed")) throw new ApiException(409, "Completed scan not found; scan again");
-            selected = WebAdminDupe.selection(source.paths, payload.paths, verify ? 10000 : 100);
+            if (rescore) {
+                WebAdminDupeScoring.validate(payload.rules);
+                if (source.dupeResults.size() > 10000) throw new ApiException(400, "Web scoring is limited to 10000 releases per review");
+                previewRows = List.copyOf(source.dupeResults);
+                previewRules = List.copyOf(payload.rules);
+            } else selected = WebAdminDupe.selection(source.paths, payload.paths, verify ? 10000 : 100);
         }
         pruneJobs();
         CommandJob job = new CommandJob(UUID.randomUUID().toString(), session.username,
-                scan ? "DUPE2 scan " + payload.path : verify ? "DUPE2 verify " + payload.action : move ? "DUPE2 selected MOVE" : "DUPE2 selected WIPE");
-        job.dupeScan = scan || verify;
+                scan ? "DUPE2 scan " + payload.path : rescore ? "DUPE2 Web scoring" : verify ? "DUPE2 verify " + payload.action : move ? "DUPE2 selected MOVE" : "DUPE2 selected WIPE");
+        job.dupeScan = scan || verify || rescore;
         List<String> selection = selected;
+        List<WebAdminDupe.Row> scoringRows = previewRows;
+        List<WebAdminDupeScoring.Rule> scoringRules = previewRules;
         jobs.put(job.id, job);
         try {
             dupeExecutor.execute(() -> {
@@ -627,6 +637,17 @@ final class WebAdminServer {
                         job.addOutput("Scan scope: " + payload.path + "; matching duplicates may appear from other sections.");
                         job.addOutput("Duplicate group limit: " + resultLimit);
                         job.addOutput("Found " + job.paths.size() + " releases. Manual selection includes KEEP and UNKNOWN.");
+                    } else if (rescore) {
+                        var user = WebAdminDupe.user(job.username);
+                        List<WebAdminDupe.Row> visible = new ArrayList<>();
+                        for (var row : scoringRows) {
+                            try { WebAdminDupe.directory(user, row.path()); visible.add(row); }
+                            catch (IOException ignored) { }
+                        }
+                        job.dupeResults = WebAdminDupeScoring.preview(visible, scoringRules);
+                        job.webScoringRules = scoringRules;
+                        job.paths = job.dupeResults.stream().map(WebAdminDupe.Row::path).toList();
+                        job.addOutput("Web-only scores applied to " + job.paths.size() + " releases. Shared scores, statuses and cleanup rules are unchanged.");
                     } else if (verify) {
                         List<String> targets = bulk ? WebAdminDupe.unknown(job.username,
                                 payload.action.equals("verify-all") ? null : payload.path) : selection;
@@ -976,6 +997,7 @@ final class WebAdminServer {
         view.put("dupeScan", job.dupeScan);
         view.put("archiveRows", job.archiveRows);
         view.put("dupeResults", job.dupeResults);
+        view.put("webScoringRules", job.webScoringRules);
         view.put("truncated", job.truncated);
         return view;
     }
@@ -1404,6 +1426,7 @@ final class WebAdminServer {
         private volatile boolean dupeScan;
         private volatile List<org.drftpd.archive.master.archivetypes.ArchiveType.ReorganizationRow> archiveRows = List.of();
         private volatile List<WebAdminDupe.Row> dupeResults = List.of();
+        private volatile List<WebAdminDupeScoring.Rule> webScoringRules = List.of();
         private volatile List<String> paths = List.of();
 
         private CommandJob(String id, String username, String command) {
@@ -1450,6 +1473,7 @@ final class WebAdminServer {
     }
 
     private static final class DupePayload {
+        private List<WebAdminDupeScoring.Rule> rules;
         private String destination;
         private Integer limit;
         private String action;
