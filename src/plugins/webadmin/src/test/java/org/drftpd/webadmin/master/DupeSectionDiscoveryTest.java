@@ -13,10 +13,13 @@ class DupeSectionDiscoveryTest {
     @Test void scansPastDefaultAndPageLimitsWithAnExclusiveCursor() throws Exception {
         var index = mock(IndexEngineInterface.class);
         var root = new DirectoryHandle("/DOCS-HD-FRENCH-1080P");
+        var progress = new WebJobProgress();
+        var observed = new java.util.ArrayList<Long>();
         Map<String, String> paths = new LinkedHashMap<>();
         for (int i = 0; i < 1205; i++) paths.put(root.getPath() + "/Doc." + String.format("%04d", i) + "-GRP", "d");
         when(index.advancedFind(eq(root), any(), eq("WEBADMIN-DUPE2"))).thenAnswer(call -> {
             AdvancedSearchParams params = call.getArgument(1);
+            observed.add(progress.snapshot().completed());
             assertEquals(WebAdminDupe.DISCOVERY_PAGE_SIZE, params.getLimit());
             assertEquals("fullPath", params.getSortField());
             assertEquals(AdvancedSearchParams.InodeType.DIRECTORY, params.getInodeType());
@@ -25,7 +28,10 @@ class DupeSectionDiscoveryTest {
                     .limit(params.getLimit()).forEach(e -> page.put(e.getKey(), e.getValue()));
             return page;
         });
-        var result = WebAdminDupe.indexedDirectoryPaths(root, index);
+        var result = WebAdminDupe.indexedDirectoryPaths(root, index, progress);
+        assertEquals(java.util.List.of(0L, 1000L, 1205L), observed);
+        assertEquals(1205, progress.snapshot().completed());
+        assertNull(progress.snapshot().total());
         assertEquals(1205, result.size());
         assertEquals(1205, result.stream().distinct().count());
         assertTrue(result.contains(root.getPath() + "/Doc.1204-GRP"));

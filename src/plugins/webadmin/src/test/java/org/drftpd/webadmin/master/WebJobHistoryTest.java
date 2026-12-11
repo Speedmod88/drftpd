@@ -13,11 +13,14 @@ class WebJobHistoryTest {
     @Test void savesDupeCompletionPercentagesAcrossRestart() throws Exception {
         String id = UUID.randomUUID().toString();
         var row = new WebAdminDupe.Row("/A/Release-GRP", "release", "NOT COMPLETED", 120, false, 50, 1, 2, 5368709120L, 1790000000000L, 999);
+        var progress = new WebJobProgress();
+        progress.update("Reading release metadata", 1, 1L, "");
         new WebJobHistory(root).save("alice", Map.of("id", id, "created", 123L,
                 "command", "DUPE2", "state", "completed", "dupeResults", java.util.List.of(row),
-                "webScoringRules", java.util.List.of(new WebAdminDupeScoring.Rule("EXAMPLE", 999))));
+                "webScoringRules", java.util.List.of(new WebAdminDupeScoring.Rule("EXAMPLE", 999)), "progress", progress.snapshot()));
         var reopened = new WebJobHistory(root).read("alice", id);
         assertEquals(999, reopened.getAsJsonArray("webScoringRules").get(0).getAsJsonObject().get("points").getAsInt());
+        assertEquals(1, reopened.getAsJsonObject("progress").get("completed").getAsInt());
         var saved = new WebJobHistory(root).read("alice", id).getAsJsonArray("dupeResults").get(0).getAsJsonObject();
         assertEquals(50, saved.get("completionPercent").getAsInt());
         assertEquals(1, saved.get("completedFiles").getAsLong());

@@ -75,20 +75,34 @@ final class WebAdminDupe {
     }
 
     static List<Row> scan(String username, String path, int limit) throws Exception {
+        return scan(username, path, limit, new WebJobProgress());
+    }
+
+    static List<Row> scan(String username, String path, int limit, WebJobProgress progress) throws Exception {
         User user = user(username);
+        progress.update("Finding matching releases", 0, null, path);
         if (!path.startsWith("/")) {
             List<Row> visible = new ArrayList<>();
-            for (var result : Dupe2Utils.reviewRelease(path, limit)) {
+            var reviewed = Dupe2Utils.reviewRelease(path, limit);
+            int done = 0;
+            progress.update("Reading release metadata", 0, (long) reviewed.size(), "");
+            for (var result : reviewed) {
                 try { directory(user, result.path()); visible.add(row(result)); }
                 catch (IOException ignored) { }
+                progress.update("Reading release metadata", ++done, (long) reviewed.size(), "");
             }
             return visible;
         }
-        List<String> candidates = indexedDirectories(username, path);
+        List<String> candidates = indexedDirectories(username, path, progress);
         List<Row> results = new ArrayList<>();
-        for (var result : Dupe2Utils.reviewWeb(candidates, limit)) {
+        progress.update("Matching duplicate groups", 0, null, path);
+        var reviewed = Dupe2Utils.reviewWeb(candidates, limit);
+        int done = 0;
+        progress.update("Reading release metadata", 0, (long) reviewed.size(), "");
+        for (var result : reviewed) {
             try { directory(user, result.path()); results.add(row(result)); }
             catch (IOException ignored) { }
+            progress.update("Reading release metadata", ++done, (long) reviewed.size(), "");
         }
         logger.info("DUPE2 section scan: user={} scope={} indexedDirectories={} resultReleases={} groupLimit={} crossSectionMatches=true",
                 username, path, candidates.size(), results.size(), limit);
@@ -96,18 +110,30 @@ final class WebAdminDupe {
     }
 
     static List<String> indexedDirectories(String username, String path) throws Exception {
+        return indexedDirectories(username, path, new WebJobProgress());
+    }
+
+    private static List<String> indexedDirectories(String username, String path, WebJobProgress progress) throws Exception {
         User user = user(username);
         DirectoryHandle root = directory(user, path);
         List<String> candidates = new ArrayList<>();
-        for (String candidate : indexedDirectoryPaths(root, GlobalContext.getGlobalContext().getIndexEngine())) {
+        var indexed = indexedDirectoryPaths(root, GlobalContext.getGlobalContext().getIndexEngine(), progress);
+        int done = 0;
+        progress.update("Checking release paths", 0, (long) indexed.size(), path);
+        for (String candidate : indexed) {
             if (Thread.currentThread().isInterrupted()) throw new IOException("Scan stopped");
             try { candidates.add(directory(user, candidate).getPath()); }
             catch (IOException ignored) { }
+            progress.update("Checking release paths", ++done, (long) indexed.size(), path);
         }
         return candidates;
     }
 
     static List<String> indexedDirectoryPaths(DirectoryHandle root, IndexEngineInterface index) throws Exception {
+        return indexedDirectoryPaths(root, index, new WebJobProgress());
+    }
+
+    static List<String> indexedDirectoryPaths(DirectoryHandle root, IndexEngineInterface index, WebJobProgress progress) throws Exception {
         AdvancedSearchParams params = new AdvancedSearchParams();
         params.setInodeType(AdvancedSearchParams.InodeType.DIRECTORY);
         params.setSortField("fullPath");
@@ -116,11 +142,15 @@ final class WebAdminDupe {
         String prefix = root.getPath().equals("/") ? "/" : root.getPath() + "/";
         // A path cursor also makes ordering local to this query rather than shared index sort state.
         String cursor = prefix;
+        long processed = 0;
+        progress.update("Scanning VFS index", 0, null, root.getPath());
         while (true) {
             if (Thread.currentThread().isInterrupted()) throw new IOException("Scan stopped");
             params.setAfterPath(cursor);
             var indexed = index.advancedFind(root, params, "WEBADMIN-DUPE2");
             if (indexed.isEmpty()) break;
+            processed += indexed.size();
+            progress.update("Scanning VFS index", processed, null, root.getPath());
             String next = cursor;
             for (var entry : indexed.entrySet()) {
                 String indexedPath = entry.getKey();
@@ -136,13 +166,19 @@ final class WebAdminDupe {
     }
 
     static List<String> unknown(String username, String sectionPath) throws Exception {
+        return unknown(username, sectionPath, new WebJobProgress());
+    }
+
+    static List<String> unknown(String username, String sectionPath, WebJobProgress progress) throws Exception {
         java.util.Set<String> paths = new java.util.TreeSet<>();
         List<java.util.Map<String, String>> sections = sections(username);
         if (sectionPath != null && sections.stream().noneMatch(s -> s.get("path").equals(sectionPath)))
             throw new IOException("Choose a configured section");
         for (var section : sections) {
             if (sectionPath != null && !section.get("path").equals(sectionPath)) continue;
-            paths.addAll(Dupe2Utils.unknownPaths(indexedDirectories(username, section.get("path"))));
+            var indexed = indexedDirectories(username, section.get("path"), progress);
+            progress.update("Finding UNKNOWN releases", 0, null, section.get("path"));
+            paths.addAll(Dupe2Utils.unknownPaths(indexed));
         }
         return new ArrayList<>(paths);
     }
