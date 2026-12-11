@@ -48,6 +48,22 @@ final class WebAdminDupeScoring {
         }
     }
 
+    static List<WebAdminDupe.Row> preview(List<WebAdminDupe.Row> rows, List<Rule> rules) {
+        validate(rules);
+        var patterns = rules.stream().map(rule -> Pattern.compile(rule.regex(), Pattern.CASE_INSENSITIVE)).toList();
+        List<WebAdminDupe.Row> result = new ArrayList<>();
+        for (var row : rows) {
+            if (Thread.currentThread().isInterrupted()) throw new IllegalStateException("Web scoring stopped");
+            String name = row.path().substring(row.path().lastIndexOf('/') + 1);
+            int score = 0;
+            for (int i = 0; i < patterns.size(); i++)
+                if (patterns.get(i).matcher(name).find()) score += rules.get(i).points();
+            result.add(new WebAdminDupe.Row(row.path(), row.key(), row.status(), row.score(), row.eligible(),
+                    row.completionPercent(), row.completedFiles(), row.totalFiles(), row.sizeBytes(), row.addedAt(), score));
+        }
+        return List.copyOf(result);
+    }
+
     static String replace(String content, List<Rule> rules) throws IOException {
         validate(rules);
         StringBuilder kept = new StringBuilder(), block = new StringBuilder();

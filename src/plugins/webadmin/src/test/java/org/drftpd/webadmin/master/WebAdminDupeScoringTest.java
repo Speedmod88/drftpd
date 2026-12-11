@@ -21,6 +21,77 @@ import static org.mockito.Mockito.*;
 class WebAdminDupeScoringTest {
     @TempDir Path root;
 
+    @Test void previewScoresOnlyNamesAndPreservesSharedDecisionsAndMetadata() {
+        var row = new WebAdminDupe.Row("/FRENCH/Example.Movie.MULTI-GRP", "movie", "KEEP", 500, false,
+                100, 10, 10, 1000L, 1790000000000L, null);
+        var rules = List.of(new WebAdminDupeScoring.Rule("multi", 75),
+                new WebAdminDupeScoring.Rule("FRENCH", 900), new WebAdminDupeScoring.Rule("GRP$", -25));
+        var scored = WebAdminDupeScoring.preview(List.of(row), rules).get(0);
+        assertEquals(50, scored.webScore());
+        assertEquals(500, scored.score());
+        assertEquals("KEEP", scored.status());
+        assertFalse(scored.eligible());
+        assertEquals(row.addedAt(), scored.addedAt());
+        assertEquals(row.sizeBytes(), scored.sizeBytes());
+        assertEquals(row.completionPercent(), scored.completionPercent());
+        assertNull(row.webScore());
+    }
+
+    @Test void webScoringJobIsIsolatedFromSharedConfigurationAndOtherUsers() throws Exception {
+        Files.createDirectories(root.resolve("plugins"));
+        Path config = root.resolve("plugins/autofreespace.conf");
+        Files.writeString(config, "mode=Disabled\ndupe.score.1.regex=MULTI\ndupe.score.1.points=500\n");
+        String before = Files.readString(config);
+        Properties settings = new Properties(); settings.setProperty("config.root", root.toString());
+        var panel = new WebAdminServer(new WebAdminSettings(settings));
+        try {
+            var jobClass = Class.forName(WebAdminServer.class.getName() + "$CommandJob");
+            var constructor = jobClass.getDeclaredConstructor(String.class, String.class, String.class);
+            constructor.setAccessible(true);
+            Object source = constructor.newInstance("source", "another-user", "DUPE2 scan /SECTION");
+            set(source, "dupeScan", true); set(source, "state", "completed");
+            set(source, "paths", List.of("/SECTION/Example.Movie.MULTI-GRP"));
+            set(source, "dupeResults", List.of(new WebAdminDupe.Row("/SECTION/Example.Movie.MULTI-GRP", "movie", "KEEP", 500,
+                    false, 100, 10, 10, 1000L, 1790000000000L, null)));
+            var jobsField = WebAdminServer.class.getDeclaredField("jobs"); jobsField.setAccessible(true);
+            @SuppressWarnings("unchecked") var jobs = (Map<String, Object>) jobsField.get(panel);
+            jobs.put("source", source);
+            var executorField = WebAdminServer.class.getDeclaredField("dupeExecutor"); executorField.setAccessible(true);
+            var executor = mock(java.util.concurrent.ThreadPoolExecutor.class);
+            doAnswer(call -> { ((Runnable) call.getArgument(0)).run(); return null; }).when(executor).execute(any(Runnable.class));
+            executorField.set(panel, executor);
+            var session = new WebAdminServer.WebSessionToken("test", "csrf", "siteop", 1440, System.currentTimeMillis());
+            var request = Map.of("action", "rescore", "scanId", "source", "rules", List.of(new WebAdminDupeScoring.Rule("MULTI", 25)));
+            assertTrue(assertThrows(InvocationTargetException.class,
+                    () -> invoke(panel, session, "dupe2", "POST", request)).getCause().getMessage().contains("scan not found"));
+            // Use a new owner-matching source without modifying the immutable owner field.
+            Object own = constructor.newInstance("own", "siteop", "DUPE2 scan /SECTION");
+            for (String field : List.of("dupeScan", "state", "paths", "dupeResults")) {
+                var value = jobClass.getDeclaredField(field); value.setAccessible(true); set(own, field, value.get(source));
+            }
+            jobs.put("own", own);
+            var user = mock(org.drftpd.master.usermanager.User.class);
+            var directory = mock(org.drftpd.master.vfs.DirectoryHandle.class);
+            try (var data = mockStatic(WebAdminDupe.class)) {
+                data.when(() -> WebAdminDupe.user("siteop")).thenReturn(user);
+                data.when(() -> WebAdminDupe.directory(eq(user), anyString())).thenReturn(directory);
+                var result = invoke(panel, session, "dupe2", "POST", Map.of("action", "rescore", "scanId", "own", "rules", request.get("rules")));
+                assertEquals("completed", result.get("state").getAsString());
+                var row = result.getAsJsonArray("dupeResults").get(0).getAsJsonObject();
+                assertEquals(25, row.get("webScore").getAsInt());
+                assertEquals(500, row.get("score").getAsInt());
+                assertEquals("KEEP", row.get("status").getAsString());
+                assertEquals(1, result.getAsJsonArray("webScoringRules").size());
+            }
+            assertEquals(before, Files.readString(config));
+            assertFalse(Files.exists(root.resolve(".webadmin-backups")));
+        } finally { panel.stop(); }
+    }
+
+    private static void set(Object object, String name, Object value) throws Exception {
+        var field = object.getClass().getDeclaredField(name); field.setAccessible(true); field.set(object, value);
+    }
+
     @Test void preservesUnrelatedConfigurationAndParsesLogicalProperties() throws Exception {
         String original = "# keep this comment\r\nmode=Disabled\r\ndupe.keep.1.regex=KEEP\r\n"
                 + "dupe.score.1.regex=(?i)foo\\\r\n  bar\r\ndupe.score.1.points=20\r\n"
@@ -86,6 +157,11 @@ class WebAdminDupeScoringTest {
 
     private com.google.gson.JsonObject invoke(WebAdminServer panel, WebAdminServer.WebSessionToken session,
                                               String method, Object body) throws Exception {
+        return invoke(panel, session, "dupeScoring", method, body);
+    }
+
+    private com.google.gson.JsonObject invoke(WebAdminServer panel, WebAdminServer.WebSessionToken session,
+                                              String handlerName, String method, Object body) throws Exception {
         var exchange = mock(HttpExchange.class);
         when(exchange.getRequestMethod()).thenReturn(method);
         when(exchange.getRequestHeaders()).thenReturn(new Headers());
@@ -93,7 +169,7 @@ class WebAdminDupeScoringTest {
         when(exchange.getRequestBody()).thenReturn(new ByteArrayInputStream(new Gson().toJson(body).getBytes(StandardCharsets.UTF_8)));
         var output = new ByteArrayOutputStream();
         when(exchange.getResponseBody()).thenReturn(output);
-        var handler = WebAdminServer.class.getDeclaredMethod("dupeScoring", HttpExchange.class, WebAdminServer.WebSessionToken.class);
+        var handler = WebAdminServer.class.getDeclaredMethod(handlerName, HttpExchange.class, WebAdminServer.WebSessionToken.class);
         handler.setAccessible(true);
         handler.invoke(panel, exchange, session);
         return JsonParser.parseString(output.toString(StandardCharsets.UTF_8)).getAsJsonObject();

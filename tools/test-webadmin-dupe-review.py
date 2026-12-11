@@ -1,6 +1,7 @@
 """Headless UI regression checks; all API calls are intercepted with fixtures."""
 import argparse
 import json
+import re
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -19,8 +20,8 @@ try:
     with sync_playwright() as p:
         browser = p.chromium.launch(**({'executable_path': args.browser} if args.browser else {}))
         page = browser.new_page(viewport={'width': 1920, 'height': 1080})
-        errors, writes = [], []
-        page.on('pageerror', lambda error: errors.append(str(error)))
+        errors, writes, web_jobs = [], [], []
+        page.on('pageerror', lambda error: (errors.append(str(error)), print('PAGE ERROR:', error)))
 
         def api(route):
             url = route.request.url
@@ -33,6 +34,18 @@ try:
                 else:
                     route.fulfill(content_type='application/json', body=json.dumps({
                         'version': 'v1', 'rules': [{'regex': '(?i)FRENCH', 'points': 120}]}))
+            elif url.endswith('/dupe2') and route.request.method == 'POST':
+                request = route.request.post_data_json
+                assert request['action'] == 'rescore'
+                rows = page.evaluate('state.dupePaths')
+                for row in rows:
+                    row['webScore'] = sum(rule['points'] for rule in request['rules']
+                                          if re.search(rule['regex'], row['path'].rsplit('/',1)[-1], re.I))
+                web_jobs.append({'id':'web-fixture', 'command':'DUPE2 Web scoring', 'state':'completed',
+                                 'dupeResults':rows, 'output':[], 'webScoringRules':request['rules']})
+                route.fulfill(content_type='application/json', body=json.dumps({'id':'web-fixture'}))
+            elif url.endswith('/jobs/web-fixture'):
+                route.fulfill(content_type='application/json', body=json.dumps(web_jobs[-1]))
             else:
                 assert route.request.method == 'GET', 'Unexpected mutation during fixture test'
                 route.fulfill(content_type='application/json', body='[]')
@@ -46,12 +59,15 @@ try:
           document.querySelector('#appView').hidden=false;
           selectView('dupe2');
           state.dupePaths=[
-            {key:'show.s01e01',path:'/ARCHIVES/TV/Show.Name.S01E01.MULTI.1080p.WEB.H264-GRP',status:'KEEP',score:400,eligible:false,completionPercent:100,sizeBytes:5368709120},
+            {key:'show.s01e01',path:'/ARCHIVES/TV/Show.Name.S01E01.MULTI.1080p.WEB.H264-GRP',status:'KEEP',score:400,eligible:false,completionPercent:100,sizeBytes:5368709120,addedAt:1790000000000},
             {key:'show.s01e01',path:'/TV/Show.Name.S01E01.FRENCH.720p.WEB.H264-GRP',status:'Can delete',score:220,eligible:true,completionPercent:100,sizeBytes:1073741824},
             {key:'show.s01e02',path:'/TV/Show.Name.S01E02.FRENCH.720p.WEB.H264-GRP',status:'UNKNOWN',score:120,eligible:false},
             {key:'show.s01e03',path:'/TV/Show.Name.S01E03.FRENCH.720p.WEB.H264-GRP',status:'NOT COMPLETED',score:120,eligible:false,completionPercent:50}
           ]; renderDupes();
         }''')
+        assert page.locator('#dupeRows .dupe-added').first.inner_text() != 'Unknown'
+        assert page.locator('#dupeRows .dupe-added').nth(1).inner_text() == 'Unknown'
+        assert page.locator('#dupeRows .dupe-group td').first.get_attribute('colspan') == '7'
         page.locator('#dupeRows input').first.check()
         page.locator('#dupeFilterStatus').select_option('Can delete')
         assert page.evaluate('state.dupeSelected.size') == 0
@@ -71,6 +87,7 @@ try:
 
         page.locator('#dupeScoring summary').click()
         page.wait_for_selector('.dupe-score-regex')
+        page.locator('input[name=dupeScoringScope][value=shared]').check()
         page.locator('.dupe-score-points').fill('150')
         page.locator('#addDupeScore').click()
         page.locator('.dupe-score-regex').last.fill('(?i)2160P')
@@ -84,6 +101,18 @@ try:
                            'version': 'v1', 'confirm': 'save-shared-scoring'}]
         page.locator('.dupe-score-rule button').last.click()
         assert page.locator('.dupe-score-rule').count() == 1
+        page.locator('input[name=dupeScoringScope][value=web]').check()
+        page.locator('#saveDupeScores').click()
+        page.wait_for_function("!state.dupeBusy && document.querySelector('#dupeScoreHeading').textContent === 'Web score'")
+        assert len(writes) == 1, 'Web-only scoring must not write shared config'
+        assert len(web_jobs) == 1
+        assert page.locator('#dupeScoreHeading').text_content() == 'Web score'
+        keep = page.locator('#dupeRows tr').filter(has_text='KEEP')
+        assert keep.count() == 1
+        page.locator('#dupeFilterMin').fill('100')
+        assert page.locator('#dupeRows input').count() == 3
+        page.locator('#resetDupeFilters').click()
+        assert page.locator('#dupeScoreHeading').text_content() == 'Shared score'
         for name, width, height in [('desktop',1440,1000), ('mobile',390,844)]:
             page.set_viewport_size({'width':width,'height':height})
             assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
@@ -112,7 +141,7 @@ try:
         page.locator('#confirmDialog button[value=cancel]').click()
         assert not errors, errors
         browser.close()
-        print('PASS: filters, selection safety, scoring edits/confirmation, viewport-wide dialog, desktop/mobile. No deletion executed.')
+        print('PASS: Web-only scoring isolation/ranking/filtering, shared confirmation, dates/legacy fallback, selection safety and desktop/mobile dialogs. No deletion executed.')
 finally:
     server.shutdown()
     server.server_close()

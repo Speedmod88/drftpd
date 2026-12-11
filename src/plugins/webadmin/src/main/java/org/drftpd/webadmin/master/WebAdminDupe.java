@@ -18,13 +18,23 @@ final class WebAdminDupe {
     private WebAdminDupe() { }
 
     record Row(String path, String key, String status, int score, boolean eligible,
-               Integer completionPercent, long completedFiles, long totalFiles, Long sizeBytes) { }
+               Integer completionPercent, long completedFiles, long totalFiles, Long sizeBytes,
+               Long addedAt, Integer webScore) { }
 
     static Row row(Dupe2Utils.ReviewResult result) {
         var directory = new DirectoryHandle(result.path());
         var progress = WebAdminDupeProgress.read(directory);
         return new Row(result.path(), result.key(), WebAdminDupeStatus.label(directory, result.status()), result.score(), result.eligible(),
-                progress.percent(), progress.completed(), progress.total(), releaseSize(directory));
+                progress.percent(), progress.completed(), progress.total(), releaseSize(directory), releaseAddedAt(directory), null);
+    }
+
+    static Long releaseAddedAt(DirectoryHandle directory) {
+        try {
+            long addedAt = directory.creationTime();
+            return addedAt > 0 ? addedAt : null;
+        } catch (java.io.FileNotFoundException e) {
+            return null;
+        }
     }
 
     static Long releaseSize(DirectoryHandle directory) {

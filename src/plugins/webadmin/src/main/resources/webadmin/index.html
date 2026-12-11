@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
   <title>DrFTPD Control</title>
-  <link rel="stylesheet" href="/styles.css?v=20261211">
-  <script src="/app.js?v=20261211" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=20261211b">
+  <script src="/app.js?v=20261211b" defer></script>
 </head>
 <body>
   <main id="loginView" class="login-shell">
@@ -110,6 +110,7 @@
         </div>
         <details id="dupeScoring" class="status-details"><summary>Scoring rules</summary>
           <form id="dupeScoringForm">
+            <fieldset class="dupe-score-scope"><legend>Scoring scope</legend><label><input type="radio" name="dupeScoringScope" value="web" checked>Web only</label><label><input type="radio" name="dupeScoringScope" value="shared">Shared rules</label></fieldset>
             <div id="dupeScoreRules"></div>
             <div class="dupe-actions"><button id="addDupeScore" type="button" title="Add scoring rule">+ Add rule</button><button id="reloadDupeScores" type="button">Reload rules</button><button id="saveDupeScores" type="submit" class="primary">Save scoring</button></div>
             <p id="dupeScoringStatus" role="status"></p>
@@ -118,11 +119,12 @@
         <form id="dupeFilters" class="recovery-controls dupe-filters">
           <label class="recovery-path">Release / path<input id="dupeFilterText" type="search"></label>
           <label>Status<select id="dupeFilterStatus"><option value="">All statuses</option><option>KEEP</option><option>Can delete</option><option>NOT COMPLETED</option><option>UNKNOWN</option><option>MISSING SFV</option></select></label>
+          <label>Score basis<select id="dupeFilterScore"><option value="">Shared score</option><option value="web">Web score</option></select></label>
           <label>Min score<input id="dupeFilterMin" type="number" step="1"></label>
           <label>Max score<input id="dupeFilterMax" type="number" step="1"></label>
           <button id="resetDupeFilters" type="reset">Clear filters</button>
         </form>
-        <div class="table-scroll"><table><thead><tr><th><input id="dupeSelectPage" type="checkbox" aria-label="Select visible deletion candidates"></th><th>Status</th><th>Complete</th><th>Size</th><th>Score</th><th>Release</th></tr></thead><tbody id="dupeRows"></tbody></table></div>
+        <div class="table-scroll"><table><thead><tr><th><input id="dupeSelectPage" type="checkbox" aria-label="Select visible deletion candidates"></th><th title="Shared DUPE2 decision; Web scoring does not change this status">Status</th><th>Complete</th><th>Size</th><th id="dupeScoreHeading">Shared score</th><th title="VFS directory creation time; may reflect a rebuild rather than the original upload">Date added</th><th>Release</th></tr></thead><tbody id="dupeRows"></tbody></table></div>
         <div class="dupe-pagination"><button id="dupePrevious" type="button" disabled>Previous</button><span id="dupePage"></span><button id="dupeNext" type="button" disabled>Next</button></div>
         <pre id="dupeOutput" class="dashboard-output" tabindex="0"></pre>
       </section>
