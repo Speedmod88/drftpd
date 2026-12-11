@@ -31,7 +31,7 @@ class WebAdminSessionTest {
         });
         try {
             listener.start();
-            for (String path : new String[]{"/home", "/api/srrdb", "/login", "/"}) {
+            for (String path : new String[]{"/home", "/api/srrdb", "/api/dupe2/scoring", "/login", "/"}) {
                 HttpURLConnection connection = (HttpURLConnection) URI.create("http://127.0.0.1:"
                         + listener.getAddress().getPort() + path).toURL().openConnection();
                 connection.setInstanceFollowRedirects(false);

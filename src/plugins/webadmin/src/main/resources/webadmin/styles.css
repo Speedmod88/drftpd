@@ -35,6 +35,14 @@
 #view-dupe2 th:nth-child(2) { width: 145px; }
 #view-dupe2 th:nth-child(3) { width: 105px; }
 #view-dupe2 th:nth-child(4) { width: 75px; }
+#view-dupe2 th:nth-child(5) { width: 75px; }
+.dupe-filters { margin-top: 20px; }
+.dupe-filters input[type=number] { width: 100px; }
+.dupe-score-rule { display: grid; grid-template-columns: minmax(0, 1fr) 100px 38px; align-items: end; gap: 10px; margin: 12px 0; }
+.dupe-score-rule label { display: grid; gap: 5px; min-width: 0; }
+.dupe-score-rule input { width: 100%; min-width: 0; }
+.dupe-score-rule input[type=text] { font-family: ui-monospace, monospace; }
+.dupe-score-rule button { width: 38px; padding: 0; }
 .dupe-group td { background: #e4ece8; font-weight: 700; border-top: 2px solid #899c92; }
 #dupeSection { width: 100%; }
 @media (max-width: 760px) { #view-dupe2 table { min-width: 780px; } }
@@ -328,10 +336,10 @@ tbody tr:last-child td { border-bottom: 0; }
   box-shadow: 0 10px 28px rgba(0, 0, 0, .2);
 }
 dialog { width: min(430px, calc(100vw - 32px)); border: 1px solid var(--line); border-radius: 7px; padding: 20px; }
-#confirmDialog { width: min(1100px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; }
+#confirmDialog { width: calc(100vw - 32px); max-width: 1600px; max-height: calc(100vh - 32px); overflow: auto; }
 dialog::backdrop { background: rgba(19, 25, 23, .55); }
 dialog h3 { margin-top: 0; }
-#confirmText { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 50vh; overflow: auto; }
+#confirmText { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 65vh; overflow: auto; line-height: 1.55; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
 
 .recovery-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin-bottom: 18px; }
