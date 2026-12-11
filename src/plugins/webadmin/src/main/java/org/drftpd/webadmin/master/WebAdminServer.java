@@ -223,6 +223,7 @@ final class WebAdminServer {
                 case "/api/overview" -> overview(exchange, session);
                 case "/api/file-scopes" -> fileScopes(exchange);
                 case "/api/dupe2" -> dupe2(exchange, session);
+                case "/api/dupe2/scoring" -> dupeScoring(exchange, session);
                 case "/api/dupe2/sections" -> { requireMethod(exchange, "GET"); sendJson(exchange, 200, WebAdminDupe.sections(session.username)); }
                 case "/api/dupe2/folders" -> {
                     requireMethod(exchange, "GET");
@@ -753,6 +754,31 @@ final class WebAdminServer {
         if (payload == null || blank(payload.path) || payload.content == null || blank(payload.version)) {
             throw new ApiException(400, "path, content and version are required");
         }
+        saveConfig(exchange, session, configRoot, payload);
+    }
+
+    private synchronized void dupeScoring(HttpExchange exchange, WebSessionToken session) throws IOException {
+        if (!settings.allowedCommands.contains("site dupe2")) throw new ApiException(403, "DUPE2 is disabled");
+        Path target = safeConfigFile(settings.configRoot, "plugins/autofreespace.conf");
+        byte[] bytes = Files.readAllBytes(target);
+        if (bytes.length > settings.maximumConfigBytes) throw new ApiException(413, "Configuration file is too large");
+        String content = new String(bytes, StandardCharsets.UTF_8);
+        if (exchange.getRequestMethod().equals("GET")) {
+            sendJson(exchange, 200, Map.of("rules", WebAdminDupeScoring.read(content), "version", digest(bytes)));
+            return;
+        }
+        requireMethod(exchange, "PUT");
+        var request = readJson(exchange, DupeScoringPayload.class, 256 * 1024);
+        if (request == null || !"save-shared-scoring".equals(request.confirm) || blank(request.version))
+            throw new ApiException(400, "Shared scoring confirmation and version are required");
+        ConfigPayload payload = new ConfigPayload();
+        payload.path = "plugins/autofreespace.conf";
+        payload.version = request.version;
+        payload.content = WebAdminDupeScoring.replace(content, request.rules);
+        saveConfig(exchange, session, settings.configRoot, payload);
+    }
+
+    private void saveConfig(HttpExchange exchange, WebSessionToken session, Path configRoot, ConfigPayload payload) throws IOException {
         Path target = safeConfigFile(configRoot, payload.path);
         byte[] existing = Files.readAllBytes(target);
         if (!MessageDigest.isEqual(digest(existing).getBytes(StandardCharsets.US_ASCII),
@@ -1404,6 +1430,12 @@ final class WebAdminServer {
     private static final class LoginPayload {
         private String username;
         private String password;
+    }
+
+    private static final class DupeScoringPayload {
+        private List<WebAdminDupeScoring.Rule> rules;
+        private String version;
+        private String confirm;
     }
 
     private static final class ConfigPayload {

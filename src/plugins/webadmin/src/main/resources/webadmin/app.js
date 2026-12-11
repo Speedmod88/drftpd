@@ -23,6 +23,7 @@ const state = {
   dupeSelected: new Set(),
   dupePage: 0,
   dupeBusy: false,
+  dupeScoring: null,
   archiveBusy: false,
   view: "overview"
 };
@@ -69,6 +70,11 @@ function showLogin(expired = false) {
   state.dupeJob = null;
   state.dupePaths = [];
   state.dupeSelected.clear();
+  state.dupeScoring = null;
+  dupeScoringRequest++;
+  $("#dupeScoreRules").replaceChildren();
+  $("#dupeScoringStatus").textContent = "";
+  $("#dupeFilters").reset();
   if ($("#confirmDialog").open) $("#confirmDialog").close("cancel");
   if (location.pathname === "/home") {
     location.replace(expired ? "/login?expired=1" : "/login");
@@ -725,8 +731,97 @@ function dupeGroups() {
   return Array.from(new Set(state.dupePaths.map(item => item.key)));
 }
 function visibleDupes() {
-  return state.dupePaths;
+  const text = $("#dupeFilterText").value.trim().toLowerCase();
+  const status = $("#dupeFilterStatus").value;
+  const min = $("#dupeFilterMin").value, max = $("#dupeFilterMax").value;
+  return state.dupePaths.filter(item => (!text || (item.path + " " + item.key).toLowerCase().includes(text))
+    && (!status || item.status === status)
+    && (min === "" || item.score >= Number(min)) && (max === "" || item.score <= Number(max)));
 }
+
+function dupeFilterChanged() {
+  state.dupeSelected.clear();
+  renderDupes();
+}
+$("#dupeFilters").addEventListener("submit", event => event.preventDefault());
+$("#dupeFilters").addEventListener("input", dupeFilterChanged);
+$("#dupeFilters").addEventListener("change", dupeFilterChanged);
+$("#dupeFilters").addEventListener("reset", event => {
+  event.preventDefault();
+  $$("#dupeFilters input, #dupeFilters select").forEach(field => { field.value = ""; });
+  dupeFilterChanged();
+});
+
+function addDupeScore(rule = {regex: "", points: 0}) {
+  if ($$(".dupe-score-rule").length >= 100) { toast("Maximum 100 scoring rules."); return; }
+  const row = document.createElement("div");
+  row.className = "dupe-score-rule";
+  const patternLabel = document.createElement("label"), pointsLabel = document.createElement("label");
+  patternLabel.textContent = "Regular expression";
+  pointsLabel.textContent = "Points";
+  const pattern = document.createElement("input"), points = document.createElement("input");
+  pattern.type = "text"; pattern.required = true; pattern.maxLength = 1024;
+  pattern.value = rule.regex; pattern.className = "dupe-score-regex";
+  points.type = "number"; points.required = true; points.step = "1";
+  points.min = "-1000000"; points.max = "1000000";
+  points.value = rule.points; points.className = "dupe-score-points";
+  const remove = document.createElement("button");
+  remove.type = "button"; remove.textContent = "\u00d7"; remove.title = "Remove scoring rule";
+  remove.setAttribute("aria-label", "Remove scoring rule");
+  remove.addEventListener("click", () => row.remove());
+  patternLabel.append(pattern); pointsLabel.append(points);
+  row.append(patternLabel, pointsLabel, remove); $("#dupeScoreRules").append(row);
+}
+
+let dupeScoringRequest = 0;
+async function loadDupeScoring() {
+  const request = ++dupeScoringRequest;
+  const username = state.username;
+  $("#dupeScoringStatus").textContent = "Loading";
+  $("#saveDupeScores").disabled = true;
+  try {
+    const data = await api("/api/dupe2/scoring");
+    if (!state.csrf || state.username !== username || request !== dupeScoringRequest) return;
+    state.dupeScoring = data;
+    $("#dupeScoreRules").replaceChildren();
+    data.rules.forEach(addDupeScore);
+    $("#dupeScoringStatus").textContent = "";
+  } catch (error) {
+    if (state.csrf && request === dupeScoringRequest) $("#dupeScoringStatus").textContent = error.message;
+  } finally {
+    if (request === dupeScoringRequest) $("#saveDupeScores").disabled = !state.dupeScoring;
+  }
+}
+$("#dupeScoring").addEventListener("toggle", () => {
+  if ($("#dupeScoring").open && !state.dupeScoring && state.csrf) loadDupeScoring();
+});
+$("#addDupeScore").addEventListener("click", () => addDupeScore());
+$("#reloadDupeScores").addEventListener("click", loadDupeScoring);
+$("#dupeScoringForm").addEventListener("submit", async event => {
+  event.preventDefault();
+  if (!state.dupeScoring) return;
+  const rules = $$(".dupe-score-rule").map(row => ({
+    regex: row.querySelector(".dupe-score-regex").value,
+    points: Number(row.querySelector(".dupe-score-points").value)
+  }));
+  if (!rules.length) { toast("At least one scoring rule is required."); return; }
+  if (!await confirmAction("Save shared DUPE2 scoring?",
+    "Update plugins/autofreespace.conf? These rules affect DUPE2, FIND and AutoFreeSpace after settings reload, including which completed releases automatic cleanup keeps.\n\nA backup will be saved. Existing scan results are unchanged. No reload or deletion will run now.")) return;
+  const request = ++dupeScoringRequest, username = state.username, version = state.dupeScoring.version;
+  $("#saveDupeScores").disabled = true;
+  try {
+    const saved = await api("/api/dupe2/scoring", {method: "PUT", body: JSON.stringify({
+      rules, version, confirm: "save-shared-scoring"
+    })});
+    if (!state.csrf || state.username !== username || request !== dupeScoringRequest) return;
+    state.dupeScoring = {rules, version: saved.version};
+    $("#dupeScoringStatus").textContent = "Saved; settings reload pending.";
+  } catch (error) {
+    if (state.csrf && request === dupeScoringRequest) $("#dupeScoringStatus").textContent = error.message;
+  } finally {
+    if (request === dupeScoringRequest) $("#saveDupeScores").disabled = false;
+  }
+});
 
 function needsDupeVerification(item) {
   return item.status === "UNKNOWN" || item.status === "MISSING SFV";
@@ -783,7 +878,8 @@ function renderDupes() {
     row.append(cell, status, completion, size, td(String(item.score)), td(path));
     body.append(row);
   }
-  $("#dupePage").textContent = dupeGroups().length + " groups - " + state.dupePaths.length + " results";
+  $("#dupePage").textContent = new Set(visible.map(item => item.key)).size + " groups - "
+    + visible.length + " / " + state.dupePaths.length + " results";
   $("#dupePrevious").hidden = true;
   $("#dupeNext").hidden = true;
   const eligible = visible.filter(item => item.eligible);
@@ -793,7 +889,7 @@ function renderDupes() {
   $("#deleteDupes").textContent = "Delete selected (" + state.dupeSelected.size + ")";
   $("#scanDupe").disabled = state.dupeBusy;
   $("#verifyDupes").disabled = state.dupeBusy || !state.dupePaths.some(item => needsDupeVerification(item) && state.dupeSelected.has(item.path));
-  $("#selectUnknown").disabled = state.dupeBusy || !state.dupePaths.some(needsDupeVerification);
+  $("#selectUnknown").disabled = state.dupeBusy || !visible.some(needsDupeVerification);
   $("#verifySection").disabled = state.dupeBusy;
   $("#verifyAllSections").disabled = state.dupeBusy;
   $("#moveDupes").disabled = state.dupeBusy || !state.dupeSelected.size;
@@ -880,7 +976,7 @@ $("#verifyDupes").addEventListener("click", async () => {
 });
 
 $("#selectUnknown").addEventListener("click", () => {
-  const unknown = state.dupePaths.filter(needsDupeVerification).map(item => item.path);
+  const unknown = visibleDupes().filter(needsDupeVerification).map(item => item.path);
   state.dupeSelected = new Set(unknown.slice(0, 10000));
   if (unknown.length > 10000) toast("Selected 10000 UNKNOWN releases. Use section verification for the entire section.");
   renderDupes();
