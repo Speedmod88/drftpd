@@ -139,9 +139,39 @@ try:
             assert bounds['x'] >= 0 and bounds['x'] + bounds['width'] <= width
             page.screenshot(path=str(args.screenshots / f'dupe-review-{name}.png'))
         page.locator('#confirmDialog button[value=cancel]').click()
+        page.evaluate('''() => {
+          state.dupeBusy=true; renderDupes();
+          state.dupeActivity={submittedAt:performance.now()-5000, receivedAt:performance.now(), interrupted:false,
+            job:{state:'running', elapsedMs:5000, serverTime:100000,
+              progress:{phase:'Scanning VFS index',completed:1000,total:null,current:'/SECTION',updatedAt:100000}}};
+          document.querySelector('#dupeStatus').textContent='running'; renderDupeActivity();
+        }''')
+        assert page.locator('#dupeProgress').get_attribute('value') is None
+        assert '1000 processed' in page.locator('#dupePhase').inner_text()
+        page.evaluate('''() => {
+          state.dupeActivity.job.progress={phase:'Waiting for SITE WIPE reply',completed:5,total:20,current:'/SECTION/Example-GRP',updatedAt:99000};
+          renderDupeActivity();
+        }''')
+        assert page.locator('#dupeProgress').get_attribute('value') == '5'
+        assert page.locator('#dupeProgress').get_attribute('max') == '20'
+        assert '5/20' in page.locator('#dupePhase').inner_text()
+        for name, width, height in [('desktop',1440,1000), ('mobile',390,844)]:
+            page.set_viewport_size({'width':width,'height':height})
+            page.locator('#dupeStatus').scroll_into_view_if_needed()
+            assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
+            page.screenshot(path=str(args.screenshots / f'dupe-progress-{name}.png'))
+        page.evaluate('''() => { state.dupeActivity.receivedAt=performance.now()-20000; renderDupeActivity(); }''')
+        assert 'Waiting for server response' in page.locator('#dupeHeartbeat').inner_text()
+        page.evaluate('''() => { state.dupeActivity.job.state='failed'; renderDupeActivity(); }''')
+        assert page.locator('#dupeHeartbeat').is_hidden()
+        assert page.locator('#dupeProgress').get_attribute('value') == '5'
+        page.evaluate('''() => { state.dupeActivity.job.state='completed'; state.dupeActivity.job.progress=null; renderDupeActivity(); }''')
+        assert page.locator('#dupeProgress').get_attribute('value') == '100'
+        page.evaluate('clearDupeActivity()')
+        assert page.locator('#dupeProgress').is_hidden()
         assert not errors, errors
         browser.close()
-        print('PASS: Web-only scoring isolation/ranking/filtering, shared confirmation, dates/legacy fallback, selection safety and desktop/mobile dialogs. No deletion executed.')
+        print('PASS: progress/activity/counters/stale-response/terminal states, scoring/date/filter regression and desktop/mobile layouts. No deletion executed.')
 finally:
     server.shutdown()
     server.server_close()

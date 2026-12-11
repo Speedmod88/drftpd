@@ -82,6 +82,11 @@ class WebAdminDupeScoringTest {
                 assertEquals(500, row.get("score").getAsInt());
                 assertEquals("KEEP", row.get("status").getAsString());
                 assertEquals(1, result.getAsJsonArray("webScoringRules").size());
+                assertEquals("Calculating Web scores", result.getAsJsonObject("progress").get("phase").getAsString());
+                assertEquals(1, result.getAsJsonObject("progress").get("completed").getAsInt());
+                assertEquals(1, result.getAsJsonObject("progress").get("total").getAsInt());
+                assertTrue(result.get("elapsedMs").getAsLong() >= 0);
+                assertTrue(result.get("serverTime").getAsLong() > 0);
             }
             assertEquals(before, Files.readString(config));
             assertFalse(Files.exists(root.resolve(".webadmin-backups")));

@@ -49,9 +49,14 @@ final class WebAdminDupeScoring {
     }
 
     static List<WebAdminDupe.Row> preview(List<WebAdminDupe.Row> rows, List<Rule> rules) {
+        return preview(rows, rules, new WebJobProgress());
+    }
+
+    static List<WebAdminDupe.Row> preview(List<WebAdminDupe.Row> rows, List<Rule> rules, WebJobProgress progress) {
         validate(rules);
         var patterns = rules.stream().map(rule -> Pattern.compile(rule.regex(), Pattern.CASE_INSENSITIVE)).toList();
         List<WebAdminDupe.Row> result = new ArrayList<>();
+        progress.update("Calculating Web scores", 0, (long) rows.size(), "");
         for (var row : rows) {
             if (Thread.currentThread().isInterrupted()) throw new IllegalStateException("Web scoring stopped");
             String name = row.path().substring(row.path().lastIndexOf('/') + 1);
@@ -60,6 +65,7 @@ final class WebAdminDupeScoring {
                 if (patterns.get(i).matcher(name).find()) score += rules.get(i).points();
             result.add(new WebAdminDupe.Row(row.path(), row.key(), row.status(), row.score(), row.eligible(),
                     row.completionPercent(), row.completedFiles(), row.totalFiles(), row.sizeBytes(), row.addedAt(), score));
+            progress.update("Calculating Web scores", result.size(), (long) rows.size(), row.path());
         }
         return List.copyOf(result);
     }

@@ -29,6 +29,12 @@
 .status-details summary { cursor: pointer; font-weight: 650; }
 .dupe-pagination { display: flex; align-items: center; justify-content: flex-end; gap: 14px; padding: 14px 0; }
 .dupe-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.dupe-job-status { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; min-height: 28px; margin: 12px 0; }
+#dupeProgress { width: 220px; max-width: 100%; height: 14px; accent-color: var(--green); }
+#dupeProgress[data-state=failed], #dupeProgress[data-state=interrupted] { accent-color: var(--amber); }
+#dupeTiming, .dupe-job-heartbeat { color: var(--muted); font-size: 13px; }
+.dupe-job-phase { margin: 6px 0; overflow-wrap: anywhere; }
+.dupe-job-heartbeat { margin: 6px 0 14px; overflow-wrap: anywhere; }
 #dupeRows td { overflow-wrap: anywhere; }
 #view-dupe2 table { table-layout: fixed; white-space: normal; }
 #view-dupe2 th:first-child { width: 48px; }

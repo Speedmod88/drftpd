@@ -23,6 +23,8 @@ const state = {
   dupeSelected: new Set(),
   dupePage: 0,
   dupeBusy: false,
+  dupeActivity: null,
+  dupeActivityTimer: null,
   dupeScoring: null,
   archiveBusy: false,
   view: "overview"
@@ -68,6 +70,10 @@ function showLogin(expired = false) {
   clearTimeout(state.dashboardCommandsTimer);
   clearTimeout(state.timersTimer);
   state.dupeJob = null;
+  state.dupeBusy = false;
+  clearDupeActivity();
+  $("#dupeStatus").textContent = "No scan started.";
+  $("#dupeOutput").textContent = "";
   state.dupePaths = [];
   state.dupeSelected.clear();
   state.dupeScoring = null;
@@ -119,7 +125,10 @@ async function showHistory() {
   try {
     const job = await api("/api/jobs/" + encodeURIComponent(id));
     if (!state.csrf || username !== state.username || id !== $("#resultHistory").value) return;
-    $("#historyStatus").textContent = job.command + " | " + job.state;
+    const progress = job.progress;
+    $("#historyStatus").textContent = job.command + " | " + job.state
+      + (progress && job.command.startsWith("DUPE2 ") ? " | " + progress.phase + " " + progress.completed
+        + (Number.isFinite(progress.total) ? "/" + progress.total : " processed") : "");
     $("#historyOutput").textContent = (job.output || []).join("\n") + (job.error ? "\n" + job.error : "");
     const rows = $("#historyRows");
     rows.replaceChildren();
@@ -925,14 +934,67 @@ function renderDupes() {
   updateDupeScoringControls();
 }
 
+function clearDupeActivity() {
+  clearInterval(state.dupeActivityTimer);
+  state.dupeActivityTimer = null;
+  state.dupeActivity = null;
+  $("#dupeProgress").hidden = true;
+  $("#dupePhase").hidden = true;
+  $("#dupeHeartbeat").hidden = true;
+  $("#dupeTiming").textContent = "";
+}
+
+function renderDupeActivity() {
+  const activity = state.dupeActivity;
+  if (!activity) return;
+  const job = activity.job, progress = job?.progress;
+  const active = !activity.interrupted && (!job || ["queued", "running", "paused", "stopping"].includes(job.state));
+  const sinceReply = activity.receivedAt == null ? 0 : Math.max(0, performance.now() - activity.receivedAt);
+  const queued = job?.state === "queued";
+  const elapsed = queued && active ? performance.now() - activity.submittedAt
+    : (job?.elapsedMs ?? 0) + (active ? (activity.receivedAt == null ? performance.now() - activity.submittedAt : sinceReply) : 0);
+  $("#dupeTiming").textContent = Math.floor(elapsed / 1000) + (queued ? "s queued" : "s elapsed");
+  const bar = $("#dupeProgress");
+  bar.hidden = false;
+  bar.dataset.state = activity.interrupted ? "interrupted" : job?.state || "submitting";
+  if (progress && Number.isFinite(progress.total) && progress.total > 0) {
+    bar.max = progress.total; bar.value = Math.min(progress.completed, progress.total);
+  } else if (!active) {
+    bar.max = 100; bar.value = job?.state === "completed" && !activity.interrupted ? 100 : 0;
+  } else bar.removeAttribute("value");
+  const count = progress ? " · " + progress.completed
+    + (Number.isFinite(progress.total) ? "/" + progress.total : " processed") : "";
+  const phase = activity.interrupted ? (job ? "Connection interrupted; background job status is unknown" : "Request not confirmed")
+    : job?.state === "completed" ? "Completed" : progress?.phase || (job?.state === "queued" ? "Queued" : "Submitting request");
+  $("#dupePhase").hidden = false;
+  $("#dupePhase").textContent = phase + count + (progress?.current ? " · " + progress.current : "");
+  bar.setAttribute("aria-valuetext", phase + count);
+  $("#dupeHeartbeat").hidden = !active;
+  const sinceWork = progress && job?.serverTime ? Math.max(0, job.serverTime - progress.updatedAt + sinceReply) : null;
+  $("#dupeHeartbeat").textContent = activity.receivedAt == null ? "Waiting for server response"
+    : (sinceReply >= 15000 ? "Waiting for server response · " : "Last server response · ")
+      + Math.floor(sinceReply / 1000) + "s ago"
+      + (sinceWork == null ? "" : " · Last progress update " + Math.floor(sinceWork / 1000) + "s ago");
+}
+
 async function submitDupe(payload) {
+  const token = state.csrf;
+  clearDupeActivity();
+  state.dupeActivity = {submittedAt: performance.now(), receivedAt: null, job: null, interrupted: false};
+  const activity = state.dupeActivity;
+  state.dupeActivityTimer = setInterval(renderDupeActivity, 1000);
+  renderDupeActivity();
   state.dupeBusy = true;
   renderDupes();
   $("#dupeStatus").textContent = "Submitting";
   $("#dupeOutput").textContent = "";
   try {
     const job = await api("/api/dupe2", {method: "POST", body: JSON.stringify(payload)});
+    if (state.csrf !== token) return;
+    activity.job = job; activity.receivedAt = performance.now(); renderDupeActivity();
     const result = await waitForJob(job.id, current => {
+      if (state.csrf !== token) return;
+      activity.job = current; activity.receivedAt = performance.now(); renderDupeActivity();
       $("#dupeStatus").textContent = current.state;
       $("#dupeOutput").textContent = (current.output || []).join("\n") + (current.error ? "\n" + current.error : "");
     });
@@ -954,6 +1016,8 @@ async function submitDupe(payload) {
     }
     return result;
   } catch (error) {
+    if (state.csrf !== token) return;
+    activity.interrupted = true;
     $("#dupeStatus").textContent = error.message;
     if (payload.action === "wipe" || payload.action === "move") {
       state.dupeJob = null;
@@ -962,8 +1026,13 @@ async function submitDupe(payload) {
     }
     showError(error);
   } finally {
-    state.dupeBusy = false;
-    renderDupes();
+    if (state.csrf === token && state.dupeActivity === activity) {
+      clearInterval(state.dupeActivityTimer);
+      state.dupeActivityTimer = null;
+      renderDupeActivity();
+      state.dupeBusy = false;
+      renderDupes();
+    }
   }
 }
 

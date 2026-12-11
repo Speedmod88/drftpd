@@ -628,10 +628,11 @@ final class WebAdminServer {
             dupeExecutor.execute(() -> {
                 job.state = "running";
                 job.started = System.currentTimeMillis();
+                job.progress.update("Preparing review", 0, null, "");
                 try {
                     WebAdminDupe.user(job.username);
                     if (scan) {
-                        job.dupeResults = WebAdminDupe.scan(job.username, payload.path, resultLimit);
+                        job.dupeResults = WebAdminDupe.scan(job.username, payload.path, resultLimit, job.progress);
                         job.paths = job.dupeResults.stream()
                                 .map(item -> item.path()).toList();
                         job.addOutput("Scan scope: " + payload.path + "; matching duplicates may appear from other sections.");
@@ -640,25 +641,35 @@ final class WebAdminServer {
                     } else if (rescore) {
                         var user = WebAdminDupe.user(job.username);
                         List<WebAdminDupe.Row> visible = new ArrayList<>();
+                        int checked = 0;
+                        job.progress.update("Checking visible releases", 0, (long) scoringRows.size(), "");
                         for (var row : scoringRows) {
                             try { WebAdminDupe.directory(user, row.path()); visible.add(row); }
                             catch (IOException ignored) { }
+                            job.progress.update("Checking visible releases", ++checked, (long) scoringRows.size(), "");
                         }
-                        job.dupeResults = WebAdminDupeScoring.preview(visible, scoringRules);
+                        job.dupeResults = WebAdminDupeScoring.preview(visible, scoringRules, job.progress);
                         job.webScoringRules = scoringRules;
                         job.paths = job.dupeResults.stream().map(WebAdminDupe.Row::path).toList();
                         job.addOutput("Web-only scores applied to " + job.paths.size() + " releases. Shared scores, statuses and cleanup rules are unchanged.");
                     } else if (verify) {
                         List<String> targets = bulk ? WebAdminDupe.unknown(job.username,
-                                payload.action.equals("verify-all") ? null : payload.path) : selection;
+                                payload.action.equals("verify-all") ? null : payload.path, job.progress) : selection;
                         job.addOutput("UNKNOWN verification targets: " + targets.size());
                         int done = 0;
+                        job.progress.update("Verifying releases", 0, (long) targets.size(), "");
                         for (String path : targets) {
                             if (Thread.currentThread().isInterrupted()) throw new IOException("Verification stopped");
-                            try { WebAdminDupeVerification.verify(job.username, path, job::addOutput); }
+                            job.progress.update("Verifying releases", done, (long) targets.size(), "");
+                            try { WebAdminDupeVerification.verify(job.username, path, line -> {
+                                job.addOutput(line);
+                                job.progress.detail(line);
+                            }); }
                             catch (Exception e) { job.addOutput("Verification deferred: " + path + ": " + e.getMessage()); }
                             job.addOutput("Progress: " + (++done) + "/" + targets.size());
+                            job.progress.update("Verifying releases", done, (long) targets.size(), "");
                         }
+                        job.progress.update("Refreshing duplicate results", 0, null, "");
                         var reviewed = org.drftpd.autofreespace.master.Dupe2Utils.reviewDuplicates(targets, 1000, true);
                         job.addOutput("Verification complete. Display limited to 1000 groups; all discovered targets were attempted.");
                         List<WebAdminDupe.Row> visible = new ArrayList<>();
@@ -669,24 +680,33 @@ final class WebAdminServer {
                         job.dupeResults = visible;
                         job.paths = visible.stream().map(item -> item.path()).toList();
                     } else if (move) {
+                        int done = 0;
+                        job.progress.update("Moving releases", 0, (long) selection.size(), "");
                         for (String path : selection) {
                             String target = WebAdminDupe.moveTarget(job.username, path, payload.destination);
                             WebCommandSession moveSession = new WebCommandSession(job);
+                            job.progress.update("Waiting for RNFR reply", done, (long) selection.size(), path);
                             if (executeCommand(job, new ResolvedCommand("rnfr", path), moveSession) != 350)
                                 throw new IOException("RNFR refused; remaining moves stopped");
                             // Recheck after RNFR and before the permission-checked RNTO.
                             WebAdminDupe.moveTarget(job.username, path, payload.destination);
+                            job.progress.update("Waiting for RNTO reply", done, (long) selection.size(), target);
                             if (executeCommand(job, new ResolvedCommand("rnto", target), moveSession) >= 400)
                                 throw new IOException("RNTO failed; remaining moves stopped");
                             job.addOutput("MOVED: " + path + " -> " + target);
+                            job.progress.update("Moving releases", ++done, (long) selection.size(), target);
                         }
                     } else {
+                        int done = 0;
+                        job.progress.update("Deleting selected releases", 0, (long) selection.size(), "");
                         for (String path : selection) {
                             WebAdminDupe.checkWipe(job.username, path);
                             logger.warn("Manual Dupe2 WIPE: user={} path={} (explicit all-status selection)", job.username, path);
                             job.addOutput("WIPE: " + path);
+                            job.progress.update("Waiting for SITE WIPE reply", done, (long) selection.size(), path);
                             int code = executeCommand(job, new ResolvedCommand("site wipe", "-r " + path));
                             if (code >= 400) throw new IOException("WIPE failed for " + path + "; remaining selections were not attempted");
+                            job.progress.update("Deleting selected releases", ++done, (long) selection.size(), path);
                         }
                     }
                     job.state = "completed";
@@ -999,6 +1019,10 @@ final class WebAdminServer {
         view.put("dupeResults", job.dupeResults);
         view.put("webScoringRules", job.webScoringRules);
         view.put("truncated", job.truncated);
+        view.put("progress", job.progress.snapshot());
+        long now = System.currentTimeMillis();
+        view.put("serverTime", now);
+        view.put("elapsedMs", job.started > 0 ? Math.max(0, (job.finished > 0 ? job.finished : now) - job.started) : 0);
         return view;
     }
 
@@ -1428,6 +1452,7 @@ final class WebAdminServer {
         private volatile List<WebAdminDupe.Row> dupeResults = List.of();
         private volatile List<WebAdminDupeScoring.Rule> webScoringRules = List.of();
         private volatile List<String> paths = List.of();
+        private final WebJobProgress progress = new WebJobProgress();
 
         private CommandJob(String id, String username, String command) {
             this.id = id;
