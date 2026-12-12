@@ -18,6 +18,7 @@ import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.Properties;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
 final class WebAdminSettings {
     private static final Set<String> DEFAULT_COMMANDS = Set.of(
@@ -53,9 +54,16 @@ final class WebAdminSettings {
     final String srrdbFtpActiveAdvertisedHost;
     final int srrdbFtpActivePortMin, srrdbFtpActivePortMax;
     final Set<String> allowedCommands;
+    final boolean dupeCacheEnabled, dupeCacheBackground;
+    final int dupeCacheMaximum;
+    final long dupeCacheRefreshMs;
 
     WebAdminSettings(Properties properties) {
         enabled = booleanValue(properties, "enabled", false);
+        dupeCacheEnabled = booleanValue(properties, "dupe2.cache.enabled", true);
+        dupeCacheBackground = booleanValue(properties, "dupe2.cache.background", true);
+        dupeCacheMaximum = intValue(properties, "dupe2.cache.scopes", 32, 1, 128);
+        dupeCacheRefreshMs = TimeUnit.MINUTES.toMillis(intValue(properties, "dupe2.cache.refresh.minutes", 15, 1, 1440));
         port = intValue(properties, "port", 8443, 1, 65535);
         requestThreads = intValue(properties, "worker.threads", 8, 2, 64);
         requestQueue = intValue(properties, "worker.queue", 64, 8, 1024);

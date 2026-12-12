@@ -27,6 +27,18 @@ worker.queue=64
 command.threads=2
 command.queue=32
 
+# Persistent, compressed DUPE2 reviews under userdata/webadmin/dupe-cache
+# (beside srrdb.state.file). Per account/path/group-limit; bounded disk snapshots,
+# not a RAM-resident release database. Scans still use the existing Lucene index.
+# Automatic refresh watches previously scanned paths, including after restart.
+# One shared DUPE2 review worker; no extra slave CRC work or automatic deletion.
+# VFS changes mark snapshots outdated; quiet-period/minimum-refresh coalescing
+# prevents per-upload rescans. Refresh now always bypasses the snapshot.
+dupe2.cache.enabled=true
+dupe2.cache.background=true
+dupe2.cache.scopes=32
+dupe2.cache.refresh.minutes=15
+
 # Authentication uses the normal DrFTPD user database. Only users who are members
 # of the siteop group can log in. Sessions use Secure/HttpOnly/SameSite cookies.
 # Absolute lifetime from login, not renewed by requests. Default: 24 hours.

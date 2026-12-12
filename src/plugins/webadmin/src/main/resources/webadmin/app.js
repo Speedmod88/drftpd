@@ -23,6 +23,8 @@ const state = {
   dupeSelected: new Set(),
   dupePage: 0,
   dupeBusy: false,
+  dupeCache: null,
+  dupeCacheTimer: null,
   dupeActivity: null,
   dupeActivityTimer: null,
   dupeScoring: null,
@@ -71,6 +73,9 @@ function showLogin(expired = false) {
   clearTimeout(state.timersTimer);
   state.dupeJob = null;
   state.dupeBusy = false;
+  clearTimeout(state.dupeCacheTimer);
+  state.dupeCache = null;
+  $("#dupeCacheStatus").hidden = true;
   clearDupeActivity();
   $("#dupeStatus").textContent = "No scan started.";
   $("#dupeOutput").textContent = "";
@@ -925,6 +930,7 @@ function renderDupes() {
   $("#deleteDupes").disabled = state.dupeBusy || !state.dupeSelected.size;
   $("#deleteDupes").textContent = "Delete selected (" + state.dupeSelected.size + ")";
   $("#scanDupe").disabled = state.dupeBusy;
+  $("#refreshDupe").disabled = state.dupeBusy;
   $("#verifyDupes").disabled = state.dupeBusy || !state.dupePaths.some(item => needsDupeVerification(item) && state.dupeSelected.has(item.path));
   $("#selectUnknown").disabled = state.dupeBusy || !visible.some(needsDupeVerification);
   $("#verifySection").disabled = state.dupeBusy;
@@ -1007,12 +1013,22 @@ async function submitDupe(payload) {
       state.dupePage = 0;
       if (payload.action === "rescore") $("#dupeFilterScore").value = "web";
       else $("#dupeFilterScore").value = "";
+      if (payload.action === "scan") {
+        clearTimeout(state.dupeCacheTimer);
+        state.dupeCache = result.cache && result.cache.refreshedAt
+          ? {path: payload.path, limit: payload.limit, displayedAt: result.cache.refreshedAt} : null;
+        showDupeCache(result.cache || {});
+        if (state.dupeCache) state.dupeCacheTimer = setTimeout(pollDupeCache, 5000);
+      }
     }
     if (payload.action === "wipe" || payload.action === "move") {
       // Even partial failures invalidate the review; never repeat a destructive job automatically.
       state.dupeJob = null;
       state.dupePaths = [];
       state.dupeSelected.clear();
+      clearTimeout(state.dupeCacheTimer);
+      state.dupeCache = null;
+      $("#dupeCacheStatus").hidden = true;
     }
     return result;
   } catch (error) {
@@ -1036,6 +1052,33 @@ async function submitDupe(payload) {
   }
 }
 
+function showDupeCache(cache) {
+  const label = $("#dupeCacheStatus");
+  label.hidden = !cache.refreshedAt;
+  if (label.hidden) return;
+  const newer = state.dupeCache && cache.refreshedAt > state.dupeCache.displayedAt;
+  label.textContent = "Displayed snapshot: " + new Date(state.dupeCache ? state.dupeCache.displayedAt : cache.refreshedAt).toLocaleString()
+    + (cache.stale || newer ? " · Outdated" : " · Current")
+    + (cache.refreshState ? " · Background refresh " + cache.refreshState
+      + (cache.progress && cache.progress.phase ? ": " + cache.progress.phase : "")
+      : cache.backgroundEnabled ? " · Automatic refresh enabled" : " · Automatic refresh disabled")
+    + (newer ? " · New results available" : "");
+}
+
+async function pollDupeCache() {
+  const scope = state.dupeCache, token = state.csrf;
+  if (!scope || !token) return;
+  try {
+    const cache = await api("/api/dupe2/cache?path=" + encodeURIComponent(scope.path) + "&limit=" + scope.limit);
+    if (token !== state.csrf || scope !== state.dupeCache) return;
+    showDupeCache(cache);
+  } catch (error) {
+    if (token !== state.csrf || scope !== state.dupeCache) return;
+    $("#dupeCacheStatus").textContent = "Snapshot refresh status unavailable";
+  }
+  state.dupeCacheTimer = setTimeout(pollDupeCache, 15000);
+}
+
 $("#dupeForm").addEventListener("submit", event => {
   event.preventDefault();
   state.dupeJob = null;
@@ -1046,6 +1089,11 @@ $("#dupeForm").addEventListener("submit", event => {
   if (!query) { toast("Choose a section or enter a release name."); return; }
   submitDupe({action: "scan", path: query,
     limit: Number($("#dupeLimit").value)});
+});
+$("#refreshDupe").addEventListener("click", () => {
+  const path = $("#dupePath").value.trim() || $("#dupeSection").value;
+  if (!path || state.dupeBusy) return;
+  submitDupe({action: "scan", path, limit: Number($("#dupeLimit").value), refresh: true});
 });
 $("#dupeSelectPage").addEventListener("change", () => {
   const visible = visibleDupes()

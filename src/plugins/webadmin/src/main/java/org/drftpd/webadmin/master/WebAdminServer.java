@@ -98,6 +98,12 @@ final class WebAdminServer {
     private final Map<String, WebSessionToken> sessions = new ConcurrentHashMap<>();
     private final Map<String, CommandJob> jobs = new ConcurrentHashMap<>();
     private final WebJobHistory history;
+    private final WebDupeCache dupeCache;
+    private final Map<String, Long> dupeRefreshAttempts = new ConcurrentHashMap<>();
+    private final java.util.concurrent.ScheduledExecutorService dupeRefreshTimer =
+            java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread thread = new Thread(r, "WebAdmin-DupeRefresh"); thread.setDaemon(true); return thread;
+            });
     private final java.util.concurrent.ScheduledExecutorService historyWriter =
             java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
                 Thread thread = new Thread(r, "WebAdmin-History"); thread.setDaemon(true); return thread;
@@ -105,14 +111,17 @@ final class WebAdminServer {
     private final ThreadPoolExecutor requestExecutor;
     private final ThreadPoolExecutor commandExecutor;
     private final ThreadPoolExecutor dupeExecutor = executor(1, 4, "WebAdmin-DupeReview");
+    private final ThreadPoolExecutor dupeCacheReader = executor(1, 4, "WebAdmin-DupeCache");
 
     private HttpsServer server;
     private SrrdbRecovery recovery;
-    private boolean stopping;
+    private volatile boolean stopping;
 
     WebAdminServer(WebAdminSettings settings) {
         this.settings = Objects.requireNonNull(settings);
         history = new WebJobHistory(settings.srrdbState.resolveSibling("jobs"));
+        dupeCache = new WebDupeCache(settings.srrdbState.resolveSibling("dupe-cache"),
+                settings.dupeCacheMaximum, settings.dupeCacheRefreshMs);
         requestExecutor = executor(settings.requestThreads, settings.requestQueue, "WebAdmin-HTTP");
         commandExecutor = executor(settings.commandThreads, settings.commandQueue, "WebAdmin-Command");
     }
@@ -145,6 +154,12 @@ final class WebAdminServer {
             server.setExecutor(requestExecutor);
             server.start();
             historyWriter.scheduleWithFixedDelay(this::checkpointHistory, 5, 5, TimeUnit.SECONDS);
+            if (settings.dupeCacheEnabled) {
+                try { dupeCache.load(); }
+                catch (IOException e) { logger.warn("Unable to load DUPE2 snapshots; scans remain available", e); }
+                if (settings.dupeCacheBackground)
+                    dupeRefreshTimer.scheduleWithFixedDelay(this::refreshDupeCache, 30, 30, TimeUnit.SECONDS);
+            }
             logger.info("HTTPS web administration listening on https://{}:{}; login restricted to siteop",
                     settings.bindAddress.getHostAddress(), settings.port);
             if (settings.bindAddress.isLoopbackAddress()) {
@@ -173,6 +188,8 @@ final class WebAdminServer {
         requestExecutor.shutdownNow();
         commandExecutor.shutdownNow();
         dupeExecutor.shutdownNow();
+        dupeCacheReader.shutdownNow();
+        dupeRefreshTimer.shutdownNow();
         logArchives.close();
         sessions.clear();
         checkpointHistory();
@@ -223,6 +240,7 @@ final class WebAdminServer {
                 case "/api/overview" -> overview(exchange, session);
                 case "/api/file-scopes" -> fileScopes(exchange);
                 case "/api/dupe2" -> dupe2(exchange, session);
+                case "/api/dupe2/cache" -> dupeCacheStatus(exchange, session);
                 case "/api/dupe2/scoring" -> dupeScoring(exchange, session);
                 case "/api/dupe2/sections" -> { requireMethod(exchange, "GET"); sendJson(exchange, 200, WebAdminDupe.sections(session.username)); }
                 case "/api/dupe2/folders" -> {
@@ -585,7 +603,7 @@ final class WebAdminServer {
         boolean move = payload.action.equals("move");
         int resultLimit = scan ? WebAdminDupe.limit(payload.limit) : 10;
         if (jobs.values().stream().anyMatch(job -> job.username.equals(session.username)
-                && job.command.startsWith("DUPE2 ") && (job.state.equals("queued") || job.state.equals("running")))) {
+                && !job.background && job.command.startsWith("DUPE2 ") && (job.state.equals("queued") || job.state.equals("running")))) {
             throw new ApiException(409, "A Dupe2 job is already running for this user");
         }
         List<String> selected = List.of();
@@ -609,10 +627,10 @@ final class WebAdminServer {
             CommandJob source = payload.scanId == null ? null : jobs.get(payload.scanId);
             if (source == null || !source.dupeScan || !source.username.equals(session.username)
                     || !source.state.equals("completed")) throw new ApiException(409, "Completed scan not found; scan again");
+            if (!verify) previewRows = List.copyOf(source.dupeResults);
             if (rescore) {
                 WebAdminDupeScoring.validate(payload.rules);
                 if (source.dupeResults.size() > 10000) throw new ApiException(400, "Web scoring is limited to 10000 releases per review");
-                previewRows = List.copyOf(source.dupeResults);
                 previewRules = List.copyOf(payload.rules);
             } else selected = WebAdminDupe.selection(source.paths, payload.paths, verify ? 10000 : 100);
         }
@@ -624,15 +642,14 @@ final class WebAdminServer {
         List<WebAdminDupe.Row> scoringRows = previewRows;
         List<WebAdminDupeScoring.Rule> scoringRules = previewRules;
         jobs.put(job.id, job);
-        try {
-            dupeExecutor.execute(() -> {
+        Runnable action = () -> {
                 job.state = "running";
                 job.started = System.currentTimeMillis();
                 job.progress.update("Preparing review", 0, null, "");
                 try {
                     WebAdminDupe.user(job.username);
                     if (scan) {
-                        job.dupeResults = WebAdminDupe.scan(job.username, payload.path, resultLimit, job.progress);
+                        scanDupe(job, payload.path, resultLimit, payload.refresh);
                         job.paths = job.dupeResults.stream()
                                 .map(item -> item.path()).toList();
                         job.addOutput("Scan scope: " + payload.path + "; matching duplicates may appear from other sections.");
@@ -680,6 +697,7 @@ final class WebAdminServer {
                         job.dupeResults = visible;
                         job.paths = visible.stream().map(item -> item.path()).toList();
                     } else if (move) {
+                        WebAdminDupe.revalidate(job.username, selection, scoringRows);
                         int done = 0;
                         job.progress.update("Moving releases", 0, (long) selection.size(), "");
                         for (String path : selection) {
@@ -697,6 +715,7 @@ final class WebAdminServer {
                             job.progress.update("Moving releases", ++done, (long) selection.size(), target);
                         }
                     } else {
+                        WebAdminDupe.revalidate(job.username, selection, scoringRows);
                         int done = 0;
                         job.progress.update("Deleting selected releases", 0, (long) selection.size(), "");
                         for (String path : selection) {
@@ -715,12 +734,144 @@ final class WebAdminServer {
                     job.error = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
                     logger.error("WebAdmin Dupe2 job failed for {}", job.username, e);
                 } finally {
+                    if (!scan && !rescore) WebDupeCache.invalidate();
                     job.finished = System.currentTimeMillis();
                     persistJob(job);
                 }
-            });
+            };
+        try {
+            executeDupeJob(job, scan ? payload.path : null, resultLimit, payload.refresh, action);
         } catch (RejectedExecutionException e) { jobs.remove(job.id); throw e; }
         sendJson(exchange, 202, jobView(job));
+    }
+
+    private void executeDupeJob(CommandJob job, String path, int limit, boolean refresh, Runnable action) {
+        if (!refresh && settings.dupeCacheEnabled && path != null && path.startsWith("/")
+                && dupeCache.scope(job.username, path, limit) != null) {
+            dupeCacheReader.execute(() -> {
+                job.state = "running";
+                job.started = System.currentTimeMillis();
+                try {
+                    if (readDupeCache(job, path, limit)) {
+                        job.dupeScope = path; job.dupeLimit = limit;
+                        job.paths = job.dupeResults.stream().map(WebAdminDupe.Row::path).toList();
+                        job.addOutput("Scan scope: " + path + "; duplicate group limit: " + limit);
+                        job.state = "completed";
+                        job.finished = System.currentTimeMillis();
+                        persistJob(job);
+                    } else {
+                        job.state = "queued"; job.started = 0;
+                        dupeExecutor.execute(action);
+                    }
+                } catch (Exception | LinkageError e) {
+                    job.state = "failed"; job.error = e.getMessage();
+                    job.finished = System.currentTimeMillis(); persistJob(job);
+                    logger.warn("DUPE2 cached review failed: user={} scope={}", job.username, path, e);
+                }
+            });
+        } else dupeExecutor.execute(action);
+    }
+
+    private void scanDupe(CommandJob job, String path, int limit, boolean refresh) throws Exception {
+        job.dupeScope = path;
+        job.dupeLimit = limit;
+        boolean cacheable = settings.dupeCacheEnabled && path.startsWith("/");
+        if (cacheable && !refresh && readDupeCache(job, path, limit)) return;
+        String revision = WebDupeCache.revision();
+        job.dupeResults = WebAdminDupe.scan(job.username, path, limit, job.progress);
+        if (cacheable && !stopping) {
+            long now = System.currentTimeMillis();
+            try {
+                dupeCache.save(new WebDupeCache.Scope(job.username, path, limit, now, revision), job.dupeResults);
+                job.cache = Map.of("hit", false, "refreshedAt", now, "stale", !revision.equals(WebDupeCache.revision()),
+                        "backgroundEnabled", settings.dupeCacheBackground);
+            } catch (IOException e) { logger.warn("DUPE2 snapshot save failed for {}; scan results remain available", path, e); }
+        }
+    }
+
+    private boolean readDupeCache(CommandJob job, String path, int limit) throws Exception {
+        WebDupeCache.Snapshot snapshot = null;
+        try { snapshot = dupeCache.get(job.username, path, limit); }
+        catch (IOException e) { logger.warn("DUPE2 snapshot read failed; rescanning {}", path, e); }
+        if (snapshot == null) return false;
+        var user = WebAdminDupe.user(job.username);
+        WebAdminDupe.directory(user, path);
+        List<WebAdminDupe.Row> visible = new ArrayList<>();
+        int checked = 0;
+        job.progress.update("Checking cached release visibility", 0, (long) snapshot.rows().size(), "");
+        for (var row : snapshot.rows()) {
+            if (Thread.currentThread().isInterrupted()) throw new IOException("Cached review stopped");
+            try { WebAdminDupe.directory(user, row.path()); visible.add(row); }
+            catch (IOException ignored) { }
+            job.progress.update("Checking cached release visibility", ++checked, (long) snapshot.rows().size(), "");
+        }
+        job.dupeResults = List.copyOf(visible);
+        job.cache = Map.of("hit", true, "refreshedAt", snapshot.scope().refreshedAt(),
+                "stale", WebDupeCache.stale(snapshot.scope(), System.currentTimeMillis(), settings.dupeCacheRefreshMs),
+                "backgroundEnabled", settings.dupeCacheBackground);
+        job.addOutput("Cached review; Refresh now rebuilds current results. Destructive actions always revalidate.");
+        return true;
+    }
+
+    private void dupeCacheStatus(HttpExchange exchange, WebSessionToken session) throws IOException {
+        requireMethod(exchange, "GET");
+        if (!settings.allowedCommands.contains("site dupe2")) throw new ApiException(403, "DUPE2 is disabled");
+        var query = query(exchange.getRequestURI());
+        String path = query.getOrDefault("path", "");
+        int limit = WebAdminDupe.limit(Integer.valueOf(query.getOrDefault("limit", "10")));
+        var scope = dupeCache.scope(session.username, path, limit);
+        Map<String, Object> view = new LinkedHashMap<>();
+        if (scope != null) {
+            view.put("refreshedAt", scope.refreshedAt());
+            view.put("stale", WebDupeCache.stale(scope, System.currentTimeMillis(), settings.dupeCacheRefreshMs));
+            view.put("backgroundEnabled", settings.dupeCacheBackground);
+            jobs.values().stream().filter(job -> job.background && job.username.equals(session.username)
+                    && path.equals(job.dupeScope) && limit == job.dupeLimit
+                    && (job.state.equals("queued") || job.state.equals("running"))).findFirst().ifPresent(job -> {
+                        view.put("refreshJobId", job.id);
+                        view.put("refreshState", job.state);
+                        view.put("progress", job.progress.snapshot());
+                    });
+        }
+        sendJson(exchange, 200, view);
+    }
+
+    private synchronized void refreshDupeCache() {
+        if (stopping || !settings.allowedCommands.contains("site dupe2")
+                || dupeExecutor.getActiveCount() != 0 || !dupeExecutor.getQueue().isEmpty()) return;
+        try {
+            long now = System.currentTimeMillis();
+            for (var scope : dupeCache.due(now)) {
+                String key = scope.username() + "\n" + scope.path() + "\n" + scope.limit();
+                if (now - dupeRefreshAttempts.getOrDefault(key, 0L) < settings.dupeCacheRefreshMs) continue;
+                dupeRefreshAttempts.put(key, now);
+                if (dupeRefreshAttempts.size() > settings.dupeCacheMaximum * 2) dupeRefreshAttempts.entrySet()
+                        .removeIf(e -> now - e.getValue() > settings.dupeCacheRefreshMs);
+                pruneJobs();
+                CommandJob job = new CommandJob(UUID.randomUUID().toString(), scope.username(), "DUPE2 background refresh " + scope.path());
+                job.background = true;
+                job.dupeScan = true;
+                job.dupeScope = scope.path(); job.dupeLimit = scope.limit();
+                jobs.put(job.id, job);
+                try {
+                    dupeExecutor.execute(() -> {
+                        job.state = "running";
+                        job.started = System.currentTimeMillis();
+                        try {
+                            WebAdminDupe.user(job.username);
+                            scanDupe(job, scope.path(), scope.limit(), true);
+                            job.paths = job.dupeResults.stream().map(WebAdminDupe.Row::path).toList();
+                            job.addOutput("Background snapshot refreshed; no slave CRC scan or automatic deletion.");
+                            job.state = "completed";
+                        } catch (Exception | LinkageError e) {
+                            job.state = "failed"; job.error = e.getMessage();
+                            logger.warn("DUPE2 background refresh deferred: user={} scope={}", job.username, scope.path(), e);
+                        } finally { job.finished = System.currentTimeMillis(); persistJob(job); }
+                    });
+                } catch (RejectedExecutionException e) { jobs.remove(job.id); }
+                return;
+            }
+        } catch (RuntimeException e) { logger.warn("DUPE2 background refresh scheduling failed", e); }
     }
 
     private void timers(HttpExchange exchange) throws IOException {
@@ -1017,6 +1168,8 @@ final class WebAdminServer {
         view.put("dupeScan", job.dupeScan);
         view.put("archiveRows", job.archiveRows);
         view.put("dupeResults", job.dupeResults);
+        view.put("cache", job.cache);
+        view.put("background", job.background);
         view.put("webScoringRules", job.webScoringRules);
         view.put("truncated", job.truncated);
         view.put("progress", job.progress.snapshot());
@@ -1448,6 +1601,10 @@ final class WebAdminServer {
         private volatile String error;
         private volatile boolean truncated;
         private volatile boolean dupeScan;
+        private volatile boolean background;
+        private volatile String dupeScope;
+        private volatile int dupeLimit;
+        private volatile Map<String, Object> cache = Map.of();
         private volatile List<org.drftpd.archive.master.archivetypes.ArchiveType.ReorganizationRow> archiveRows = List.of();
         private volatile List<WebAdminDupe.Row> dupeResults = List.of();
         private volatile List<WebAdminDupeScoring.Rule> webScoringRules = List.of();
@@ -1498,6 +1655,7 @@ final class WebAdminServer {
     }
 
     private static final class DupePayload {
+        private boolean refresh;
         private List<WebAdminDupeScoring.Rule> rules;
         private String destination;
         private Integer limit;
