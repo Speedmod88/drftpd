@@ -28,7 +28,12 @@ slave.masterSSL=true
 # Does not interrupt transfers that have begun. Range: 30..3600. Default: 180.
 passive.listener.timeout.seconds=180
 
-# BIND IP - This will bind SLAVE ip to this address.
+# BIND IP - The local address of this slave for:
+#  - the connection to the master,
+#  - its PASV listeners (passive transfers),
+#  - the source of its active connections (PORT transfers).
+# Leave it commented (or empty) to use all interfaces.
+# A value that cannot be resolved stops the slave at startup, with an error naming 'bind.ip'.
 #bind.ip=xxx.xxx.xxx.xxx
 
 # Enable checksums for uploads.

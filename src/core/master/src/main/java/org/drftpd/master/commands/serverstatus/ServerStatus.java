@@ -20,6 +20,7 @@ package org.drftpd.master.commands.serverstatus;
 import org.drftpd.common.dynamicdata.Key;
 import org.drftpd.common.util.Bytes;
 import org.drftpd.master.GlobalContext;
+import org.drftpd.master.Master;
 import org.drftpd.master.commands.*;
 import org.drftpd.master.event.WorkerPoolStatus;
 import org.drftpd.master.network.Session;
