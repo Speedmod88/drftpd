@@ -20,7 +20,7 @@ try:
     with sync_playwright() as p:
         browser = p.chromium.launch(**({'executable_path': args.browser} if args.browser else {}))
         page = browser.new_page(viewport={'width': 1920, 'height': 1080})
-        errors, writes, web_jobs = [], [], []
+        errors, writes, web_jobs, scan_requests, scan_jobs = [], [], [], [], []
         page.on('pageerror', lambda error: (errors.append(str(error)), print('PAGE ERROR:', error)))
 
         def api(route):
@@ -36,6 +36,15 @@ try:
                         'version': 'v1', 'rules': [{'regex': '(?i)FRENCH', 'points': 120}]}))
             elif url.endswith('/dupe2') and route.request.method == 'POST':
                 request = route.request.post_data_json
+                if request['action'] == 'scan':
+                    scan_requests.append(request)
+                    scan_jobs.append({'id':'cache-fixture', 'command':'DUPE2 scan /SECTION', 'state':'completed',
+                        'dupeResults':[{'key':'example.movie','path':'/SECTION/Example.Movie-GRP', 'status':'KEEP',
+                                        'score':120,'eligible':False,'completionPercent':100}], 'output':[],
+                        'cache':{'hit':not request.get('refresh',False), 'refreshedAt':1790000000000,
+                                 'stale':not request.get('refresh',False), 'backgroundEnabled':True}})
+                    route.fulfill(content_type='application/json', body=json.dumps({'id':'cache-fixture'}))
+                    return
                 assert request['action'] == 'rescore'
                 rows = page.evaluate('state.dupePaths')
                 for row in rows:
@@ -46,6 +55,12 @@ try:
                 route.fulfill(content_type='application/json', body=json.dumps({'id':'web-fixture'}))
             elif url.endswith('/jobs/web-fixture'):
                 route.fulfill(content_type='application/json', body=json.dumps(web_jobs[-1]))
+            elif url.endswith('/jobs/cache-fixture'):
+                route.fulfill(content_type='application/json', body=json.dumps(scan_jobs[-1]))
+            elif '/dupe2/cache?' in url:
+                route.fulfill(content_type='application/json', body=json.dumps({'refreshedAt':1790000000000,
+                    'stale':True,'backgroundEnabled':True, 'refreshState':'running',
+                    'progress':{'phase':'Scanning VFS index','completed':1000}}))
             else:
                 assert route.request.method == 'GET', 'Unexpected mutation during fixture test'
                 route.fulfill(content_type='application/json', body='[]')
@@ -169,9 +184,30 @@ try:
         assert page.locator('#dupeProgress').get_attribute('value') == '100'
         page.evaluate('clearDupeActivity()')
         assert page.locator('#dupeProgress').is_hidden()
+        page.evaluate('state.dupeBusy=false; renderDupes()')
+        page.locator('#dupePath').fill('/SECTION')
+        page.locator('#scanDupe').click()
+        page.wait_for_function("!state.dupeBusy && state.dupeJob === 'cache-fixture'")
+        assert 'Outdated' in page.locator('#dupeCacheStatus').inner_text()
+        assert not scan_requests[-1].get('refresh', False)
+        page.evaluate('pollDupeCache()')
+        page.wait_for_function("document.querySelector('#dupeCacheStatus').textContent.includes('Background refresh running')")
+        assert 'Scanning VFS index' in page.locator('#dupeCacheStatus').inner_text()
+        page.evaluate("showDupeCache({refreshedAt:1790000000001,stale:false,backgroundEnabled:true})")
+        assert 'New results available' in page.locator('#dupeCacheStatus').inner_text()
+        assert 'Outdated' in page.locator('#dupeCacheStatus').inner_text()
+        page.locator('#refreshDupe').click()
+        page.wait_for_function("!state.dupeBusy && document.querySelector('#dupeCacheStatus').textContent.includes('Current')")
+        assert scan_requests[-1]['refresh'] is True
+        for name, width, height in [('desktop',1440,1000), ('mobile',390,844)]:
+            page.set_viewport_size({'width':width,'height':height})
+            page.locator('#dupeStatus').scroll_into_view_if_needed()
+            assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
+            page.screenshot(path=str(args.screenshots / f'dupe-cache-{name}.png'))
+        page.evaluate('clearTimeout(state.dupeCacheTimer); state.dupeCache=null')
         assert not errors, errors
         browser.close()
-        print('PASS: progress/activity/counters/stale-response/terminal states, scoring/date/filter regression and desktop/mobile layouts. No deletion executed.')
+        print('PASS: persistent-cache display/refresh controls, progress/activity/counters/stale-response/terminal states, scoring/date/filter regression and desktop/mobile layouts. No deletion executed.')
 finally:
     server.shutdown()
     server.server_close()

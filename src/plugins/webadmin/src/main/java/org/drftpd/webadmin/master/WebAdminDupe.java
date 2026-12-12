@@ -19,7 +19,12 @@ final class WebAdminDupe {
 
     record Row(String path, String key, String status, int score, boolean eligible,
                Integer completionPercent, long completedFiles, long totalFiles, Long sizeBytes,
-               Long addedAt, Integer webScore) { }
+               Long addedAt, Integer webScore) {
+        Row shared() {
+            return new Row(path, key, status, score, eligible, completionPercent, completedFiles, totalFiles,
+                    sizeBytes, addedAt, null);
+        }
+    }
 
     static Row row(Dupe2Utils.ReviewResult result) {
         var directory = new DirectoryHandle(result.path());
@@ -250,6 +255,20 @@ final class WebAdminDupe {
 
     static List<String> selection(Collection<String> offered, List<String> selected) {
         return selection(offered, selected, 100);
+    }
+
+    static void revalidate(String username, List<String> selected, List<Row> offered) throws Exception {
+        var user = user(username);
+        for (String path : selected) checkWipe(username, path);
+        var keys = offered.stream().filter(row -> selected.contains(row.path())).map(Row::key).collect(java.util.stream.Collectors.toSet());
+        var expected = offered.stream().filter(row -> keys.contains(row.key())).map(Row::shared)
+                .collect(java.util.stream.Collectors.toSet());
+        var current = new java.util.HashSet<Row>();
+        for (var result : Dupe2Utils.reviewDuplicates(selected, 1000, true)) {
+            try { directory(user, result.path()); current.add(row(result)); }
+            catch (IOException ignored) { }
+        }
+        if (!expected.equals(current)) throw new IOException("Duplicate review changed; Refresh now and review the selection again. Nothing was deleted or moved");
     }
 
     static List<String> selection(Collection<String> offered, List<String> selected, int maximum) {

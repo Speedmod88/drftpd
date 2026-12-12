@@ -21,6 +21,21 @@ public class WebAdminPlugin implements PluginInterface {
 
     private WebAdminServer server;
 
+    @EventSubscriber(exact = false)
+    public void onVfsChange(org.drftpd.master.vfs.event.VirtualFileSystemEvent event) {
+        WebDupeCache.invalidate();
+    }
+
+    @EventSubscriber(exact = false, eventServiceName = org.drftpd.master.GlobalContext.SERVICE_NAME_EVENT_BUS_SLOWEST)
+    public void onSlowVfsChange(org.drftpd.master.vfs.event.VirtualFileSystemEvent event) {
+        WebDupeCache.invalidate();
+    }
+
+    @EventSubscriber
+    public void onTransfer(org.drftpd.master.event.TransferEvent event) {
+        WebDupeCache.invalidate();
+    }
+
     @Override
     public synchronized void startPlugin() {
         AnnotationProcessor.process(this);
@@ -36,6 +51,7 @@ public class WebAdminPlugin implements PluginInterface {
 
     @EventSubscriber
     public synchronized void onReloadEvent(ReloadEvent event) {
+        WebDupeCache.invalidate();
         logger.info("Received reload event, reloading HTTPS web administration plugin");
         reload();
     }
