@@ -87,7 +87,8 @@ final class WebAdminServer {
     private static final Map<String, String> STATIC_TYPES = Map.of(
             "/index.html", "text/html; charset=utf-8",
             "/app.js", "application/javascript; charset=utf-8",
-            "/styles.css", "text/css; charset=utf-8");
+            "/styles.css", "text/css; charset=utf-8",
+            "/favicon.svg", "image/svg+xml");
 
     private final WebAdminSettings settings;
     private final SlaveLogs slaveLogs = new SlaveLogs();

@@ -68,6 +68,20 @@ try:
         page.route('**/api/**', api)
         page.goto(f'http://127.0.0.1:{server.server_port}/')
         page.wait_for_function("!document.querySelector('#loginView').hidden")
+        assert page.locator('link[rel=icon]').get_attribute('href').startswith('/favicon.svg?')
+        assert page.evaluate('''async () => {
+          const icon = new Image(); icon.src=document.querySelector('link[rel=icon]').href;
+          await icon.decode();
+          const canvas=document.createElement('canvas'); canvas.width=32; canvas.height=32;
+          const ctx=canvas.getContext('2d'); ctx.drawImage(icon,0,0,32,32);
+          const data=ctx.getImageData(0,0,32,32).data;
+          let green=0,white=0;
+          for(let i=0;i<data.length;i+=4) {
+            if(data[i+3]>0 && data[i+1]>data[i] && data[i+1]>data[i+2]) green++;
+            if(data[i]>240 && data[i+1]>240 && data[i+2]>240 && data[i+3]>0) white++;
+          }
+          return green>300 && white>40;
+        }'''), 'Favicon must render the green and white DrFTPD mark'
         page.evaluate('''() => {
           state.csrf='fixture'; state.username='siteop'; state.dupeJob='fixture';
           document.querySelector('#loginView').hidden=true;
