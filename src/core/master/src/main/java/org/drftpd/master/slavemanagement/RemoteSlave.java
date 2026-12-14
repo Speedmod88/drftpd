@@ -1479,7 +1479,8 @@ public class RemoteSlave extends ExtendedTimedStats implements Runnable, Compara
                         _indexPool.push(pingIndex);
                     }
                     pingIndex = SlaveManager.getBasicIssuer().issuePingToSlave(this);
-                } else if (getActualTimeout() < (System.currentTimeMillis() - _lastResponseReceived)) {
+                } else if (getActualTimeout() > 0
+                        && getActualTimeout() < (System.currentTimeMillis() - _lastResponseReceived)) {
                     setOfflineIfCurrent(connectionGeneration,
                             "Slave seems to have gone offline, have not received a response in "
                             + (System.currentTimeMillis() - _lastResponseReceived)

@@ -59,6 +59,10 @@ public class RequestSettings {
         reload();
     }
 
+    RequestSettings(Properties properties) {
+        reload(properties);
+    }
+
     public static synchronized RequestSettings getSettings() {
         if (ref == null) {
             // it's ok, we can call this constructor
@@ -72,7 +76,10 @@ public class RequestSettings {
      */
     public void reload() {
         logger.debug("Loading configuration");
-        Properties p = ConfigLoader.loadPluginConfig("request.conf");
+        reload(ConfigLoader.loadPluginConfig("request.conf"));
+    }
+
+    void reload(Properties p) {
 
         _requestPath = p.getProperty("request.dirpath", "/REQUESTS/");
         _createRequestPath = Boolean.parseBoolean(p.getProperty("request.createpath", "false"));
