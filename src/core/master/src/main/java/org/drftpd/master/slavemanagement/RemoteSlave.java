@@ -105,7 +105,7 @@ public class RemoteSlave extends ExtendedTimedStats implements Runnable, Compara
     private transient LinkedBlockingDeque<String> _indexPool;
     private transient ConcurrentHashMap<String, AsyncResponse> _indexWithCommands;
     private transient ObjectInputStream _sin;
-    private transient Socket _socket;
+    private transient volatile Socket _socket;
     private transient ObjectOutputStream _sout;
     private final transient AtomicLong _connectionGeneration;
     private final transient Set<String> _abandonedCommandIndexes;
@@ -1064,33 +1064,33 @@ public class RemoteSlave extends ExtendedTimedStats implements Runnable, Compara
                                      ObjectOutputStream out) {
         long connectionGeneration;
         synchronized (_commandMonitor) {
-        connectionGeneration = _connectionGeneration.incrementAndGet();
-        _socket = socket;
-        _sout = out;
-        _sin = in;
-        if (_indexPool == null) {
-            _indexPool = new LinkedBlockingDeque<>(256);
-        } else {
-            _indexPool.clear();
-        }
-
-        for (int i = 0; i < 256; i++) {
-            String key = Integer.toHexString(i);
-
-            if (key.length() < 2) {
-                key = "0" + key;
+            connectionGeneration = _connectionGeneration.incrementAndGet();
+            _socket = socket;
+            _sout = out;
+            _sin = in;
+            if (_indexPool == null) {
+                _indexPool = new LinkedBlockingDeque<>(256);
+            } else {
+                _indexPool.clear();
             }
 
-            _indexPool.push(key);
-        }
+            for (int i = 0; i < 256; i++) {
+                String key = Integer.toHexString(i);
 
-        if (_indexWithCommands == null) {
-            _indexWithCommands = new ConcurrentHashMap<>();
-        } else {
-            _indexWithCommands.clear();
-        }
-        _abandonedCommandIndexes.clear();
-        _timedOutChecksumIndexes.clear();
+                if (key.length() < 2) {
+                    key = "0" + key;
+                }
+
+                _indexPool.push(key);
+            }
+
+            if (_indexWithCommands == null) {
+                _indexWithCommands = new ConcurrentHashMap<>();
+            } else {
+                _indexWithCommands.clear();
+            }
+            _abandonedCommandIndexes.clear();
+            _timedOutChecksumIndexes.clear();
         }
         _nextRemergeIdleReport.set(0L);
 
@@ -1556,6 +1556,7 @@ public class RemoteSlave extends ExtendedTimedStats implements Runnable, Compara
                             String message = ((AsyncResponseSiteBotMessage) ar).getMessage();
                             GlobalContext.publishSlaveEvent(new SlaveEvent("MSGSLAVE", message, this));
                         } else {
+                            boolean consumePing = false;
                             synchronized (_commandMonitor) {
                                 if (connectionGeneration != _connectionGeneration.get()) continue;
                                 if (releaseAbandonedIndex(ar.getIndex(), connectionGeneration)) {
@@ -1564,11 +1565,15 @@ public class RemoteSlave extends ExtendedTimedStats implements Runnable, Compara
                                 } else {
                                     _indexWithCommands.put(ar.getIndex(), ar);
                                     if (pingIndex != null && pingIndex.equals(ar.getIndex())) {
-                                        fetchResponse(pingIndex);
-                                        pingIndex = null;
+                                        consumePing = true;
                                     }
                                     _commandMonitor.notifyAll();
                                 }
+                            }
+                            // Reply errors can close the connection; never take the connection lock under this monitor.
+                            if (consumePing) {
+                                fetchResponse(pingIndex, getActualTimeout(), connectionGeneration, true, false);
+                                pingIndex = null;
                             }
                         }
                     }
