@@ -211,11 +211,16 @@ public class FileHandle extends InodeHandle implements FileHandleInterface {
     private long fetchFreshChecksum() throws NoAvailableSlaveException, FileNotFoundException {
         synchronized (getInode()) {
             Exception lastFailure = null;
-            for (RemoteSlave rslave : getAvailableSlaves()) {
+            int missing = 0;
+            Collection<RemoteSlave> available = getAvailableSlaves();
+            for (RemoteSlave rslave : available) {
                 try {
                     long checksum = rslave.getCheckSumForPath(getPath());
                     setCheckSum(checksum);
                     return checksum;
+                } catch (FileNotFoundException e) {
+                    missing++;
+                    lastFailure = e;
                 } catch (IOException | SlaveUnavailableException e) {
                     lastFailure = e;
                     logger.warn("Unable to fetch checksum for {} from slave {}: {}",
@@ -223,6 +228,7 @@ public class FileHandle extends InodeHandle implements FileHandleInterface {
                 }
             }
 
+            if (missing == available.size()) throw new FileNotFoundException("Every available slave reports missing file " + getPath());
             String failureMessage = lastFailure == null || lastFailure.getMessage() == null
                     ? "" : ": " + lastFailure.getMessage();
             throw new NoAvailableSlaveException(
@@ -233,7 +239,15 @@ public class FileHandle extends InodeHandle implements FileHandleInterface {
     private long awaitChecksum(ChecksumRequestKey requestKey, CompletableFuture<Long> checksum)
             throws NoAvailableSlaveException, FileNotFoundException {
         try {
-            return checksum.get();
+            long bound = 0L;
+            for (RemoteSlave slave : getAvailableSlaves()) {
+                int timeout = slave.getResponseTimeoutMillis();
+                if (timeout == 0) return checksum.get();
+                bound = Math.addExact(bound, 2L * Math.max(1, timeout));
+            }
+            return checksum.get(Math.max(1, bound), java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (java.util.concurrent.TimeoutException e) {
+            throw new NoAvailableSlaveException("Timed out joining checksum scan for " + requestKey.path());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new NoAvailableSlaveException(
@@ -272,6 +286,16 @@ public class FileHandle extends InodeHandle implements FileHandleInterface {
     }
 
     /**
+     * Adds a slave that just received this file by a copy from another slave (job manager, archive): a remerge of
+     * that slave whose listing predates the copy keeps it on the file.
+     *
+     * @throws FileNotFoundException if there's no such file.
+     */
+    public void addSlaveAfterCopy(RemoteSlave destinationSlave) throws FileNotFoundException {
+        getInode().addSlaveAfterCopy(destinationSlave.getName());
+    }
+
+    /**
      * @return the xfertime.
      * @throws FileNotFoundException if there's no such file.
      */
@@ -298,6 +322,21 @@ public class FileHandle extends InodeHandle implements FileHandleInterface {
 
     public boolean isTransferring() throws FileNotFoundException {
         return getInode().isTransferring();
+    }
+
+    /**
+     * @return true if an upload of this file to the given slave has not finished yet
+     */
+    public boolean isUploadingTo(RemoteSlave rslave) throws FileNotFoundException {
+        return getInode().isUploadingTo(rslave.getName());
+    }
+
+    /**
+     * @return when (master clock) the given slave last received this file while a remerge was open (end of an upload
+     * to it, or {@link #addSlaveAfterCopy}), 0 if unknown
+     */
+    public long getReceivedAt(RemoteSlave rslave) throws FileNotFoundException {
+        return getInode().getReceivedAt(rslave.getName());
     }
 
     public void abortTransfers(String reason) throws FileNotFoundException {

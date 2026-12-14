@@ -34,6 +34,7 @@ import org.drftpd.common.network.AsyncResponse;
 import org.drftpd.common.slave.DiskStatus;
 import org.drftpd.common.slave.TransferIndex;
 import org.drftpd.common.util.ConfigLoader;
+import org.drftpd.common.util.BindAddress;
 import org.drftpd.common.util.PortRange;
 import org.drftpd.common.util.PropertyHelper;
 import org.drftpd.slave.diskselection.DiskSelectionInterface;

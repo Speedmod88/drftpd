@@ -49,6 +49,9 @@ public abstract class VirtualFileSystemInode implements Commitable {
     protected long _lastModified;
     protected long _creationTime;
     private transient boolean _inodeLoaded;
+    private transient volatile long _movedAt;
+
+    public long getMovedAt() { return _movedAt; }
 
     public VirtualFileSystemInode(String user, String group) {
         _username = user;
@@ -288,6 +291,8 @@ public abstract class VirtualFileSystemInode implements Commitable {
         CommitManager.getCommitManager().flushImmediate(this);
         String fileString = "rename(" + this + ")";
         String sourcePath = getPath();
+        _movedAt = System.currentTimeMillis();
+        _parent.recordMovedAway(_name, _movedAt);
         _parent.removeChild(this);
         try {
             VirtualFileSystem.getVirtualFileSystem().renameInode(

@@ -91,6 +91,7 @@ public class RemoteSlave extends ExtendedTimedStats implements Runnable, Compara
     private transient long _lastCommandSent = System.currentTimeMillis();
     private transient long _lastRemergeCommandReceived = 0L;
     private transient volatile long _remergeSessionStartedAt = 0L;
+    private transient volatile long _latestRemergeStartedAt;
     private final transient AtomicLong _nextRemergeIdleReport;
     private final String _name;
     private transient volatile DiskStatus _status;
@@ -108,6 +109,8 @@ public class RemoteSlave extends ExtendedTimedStats implements Runnable, Compara
     private transient ObjectOutputStream _sout;
     private final transient AtomicLong _connectionGeneration;
     private final transient Set<String> _abandonedCommandIndexes;
+    private final transient Set<String> _timedOutChecksumIndexes = ConcurrentHashMap.newKeySet();
+    static final int MAX_TIMED_OUT_CHECKSUMS = 8;
     private transient ConcurrentHashMap<TransferIndex, RemoteTransfer> _transfers;
     private transient boolean _initRemergeCompleted;
     private final transient Object _commandMonitor;
@@ -583,7 +586,10 @@ public class RemoteSlave extends ExtendedTimedStats implements Runnable, Compara
     public synchronized void setRemerging(boolean remerging) {
         if (remerging && (!_isRemerging || _remergeSessionStartedAt <= 0L)) {
             _remergeSessionStartedAt = System.currentTimeMillis();
+            _latestRemergeStartedAt = _remergeSessionStartedAt;
+            org.drftpd.master.vfs.RemergeWindows.open(getName(), _remergeSessionStartedAt);
         } else if (!remerging) {
+            org.drftpd.master.vfs.RemergeWindows.close(getName());
             _remergeSessionStartedAt = 0L;
         }
         _isRemerging = remerging;
@@ -593,12 +599,16 @@ public class RemoteSlave extends ExtendedTimedStats implements Runnable, Compara
         return _remergeSessionStartedAt;
     }
 
+    public long getRemergeStartedAt() { return _latestRemergeStartedAt; }
+
     public long getConnectionGeneration() {
-        return _connectionGeneration.get();
+        synchronized (_commandMonitor) { return _connectionGeneration.get(); }
     }
 
     private synchronized long beginConnectionRemerge() {
         _remergeSessionStartedAt = System.currentTimeMillis();
+        _latestRemergeStartedAt = _remergeSessionStartedAt;
+        org.drftpd.master.vfs.RemergeWindows.open(getName(), _remergeSessionStartedAt);
         _isRemerging = true;
         return _remergeSessionStartedAt;
     }
@@ -1052,7 +1062,9 @@ public class RemoteSlave extends ExtendedTimedStats implements Runnable, Compara
 
     public synchronized void connect(Socket socket, ObjectInputStream in,
                                      ObjectOutputStream out) {
-        long connectionGeneration = _connectionGeneration.incrementAndGet();
+        long connectionGeneration;
+        synchronized (_commandMonitor) {
+        connectionGeneration = _connectionGeneration.incrementAndGet();
         _socket = socket;
         _sout = out;
         _sin = in;
@@ -1078,6 +1090,8 @@ public class RemoteSlave extends ExtendedTimedStats implements Runnable, Compara
             _indexWithCommands.clear();
         }
         _abandonedCommandIndexes.clear();
+        _timedOutChecksumIndexes.clear();
+        }
         _nextRemergeIdleReport.set(0L);
 
         if (_transfers == null) {
@@ -1121,11 +1135,18 @@ public class RemoteSlave extends ExtendedTimedStats implements Runnable, Compara
 
     public long fetchChecksumFromIndex(String index) throws RemoteIOException,
             SlaveUnavailableException {
-        return ((AsyncResponseChecksum) fetchResponseWithoutDisconnect(index, getActualTimeout())).getChecksum();
+        return fetchChecksumFromIndex(index, getConnectionGeneration());
     }
 
+    public long fetchChecksumFromIndex(String index, long generation) throws RemoteIOException,
+            SlaveUnavailableException {
+        return ((AsyncResponseChecksum) fetchResponse(index, getActualTimeout(), generation, false, true)).getChecksum();
+    }
+
+    public int getResponseTimeoutMillis() { return getActualTimeout(); }
+
     public String fetchIndex() throws SlaveUnavailableException {
-        long connectionGeneration = _connectionGeneration.get();
+        long connectionGeneration = getConnectionGeneration();
         String index;
         while (isConnectionCurrent(connectionGeneration)) {
             try {
@@ -1135,7 +1156,7 @@ public class RemoteSlave extends ExtendedTimedStats implements Runnable, Compara
                 } else {
                     return index;
                 }
-                if (getActualTimeout() < (System.currentTimeMillis() - _lastResponseReceived)) {
+                if (getActualTimeout() > 0 && getActualTimeout() < (System.currentTimeMillis() - _lastResponseReceived)) {
                     setOfflineIfCurrent(connectionGeneration,
                             "Index pool exhausted and no response from slave in "
                             + (System.currentTimeMillis() - _lastResponseReceived)
@@ -1228,7 +1249,12 @@ public class RemoteSlave extends ExtendedTimedStats implements Runnable, Compara
 
     private AsyncResponse fetchResponse(String index, int wait, boolean disconnectOnTimeout)
             throws SlaveUnavailableException, RemoteIOException {
-        long connectionGeneration = _connectionGeneration.get();
+        return fetchResponse(index, wait, getConnectionGeneration(), disconnectOnTimeout, false);
+    }
+
+    private AsyncResponse fetchResponse(String index, int wait, long connectionGeneration,
+                                        boolean disconnectOnTimeout, boolean checksum)
+            throws SlaveUnavailableException, RemoteIOException {
         long total = System.currentTimeMillis();
         int count = 0;
 
@@ -1267,10 +1293,24 @@ public class RemoteSlave extends ExtendedTimedStats implements Runnable, Compara
                             count, duration, _name, index);
                     setOfflineIfCurrent(connectionGeneration, timeoutMessage);
                 } else {
-                    abandonCommandResponse(index);
+                    if (checksum) {
+                        int pending;
+                        synchronized (_commandMonitor) {
+                            if (!isConnectionCurrent(connectionGeneration))
+                                throw new SlaveUnavailableException("Slave reconnected while waiting for checksum");
+                            if (_indexWithCommands.containsKey(index)) continue;
+                            _abandonedCommandIndexes.add(index);
+                            _timedOutChecksumIndexes.add(index);
+                            pending = _timedOutChecksumIndexes.size();
+                        }
+                        if (pending > MAX_TIMED_OUT_CHECKSUMS) {
+                            setOfflineIfCurrent(connectionGeneration, "Too many outstanding checksum timeouts: " + pending);
+                            throw new SlaveUnavailableException("Slave checksum reply limit exceeded");
+                        }
+                    } else abandonCommandResponse(index);
                     logger.warn("Command response timed out without disconnecting slave: wait={}, slave={}, index={}",
                             duration, _name, index);
-                    throw new RemoteIOException(new SocketTimeoutException(timeoutMessage));
+                    throw new RemoteIOException(new org.drftpd.master.exceptions.SlaveResponseTimeoutException(timeoutMessage));
                 }
             }
 
@@ -1283,8 +1323,14 @@ public class RemoteSlave extends ExtendedTimedStats implements Runnable, Compara
             throw new SlaveUnavailableException("Slave went offline while processing command");
         }
 
-        AsyncResponse rar = _indexWithCommands.remove(index);
-        _indexPool.push(index);
+        AsyncResponse rar;
+        synchronized (_commandMonitor) {
+            if (!isConnectionCurrent(connectionGeneration))
+                throw new SlaveUnavailableException("Slave reconnected before consuming command reply");
+            rar = _indexWithCommands.remove(index);
+            if (rar == null) throw new SlaveUnavailableException("Command reply was abandoned");
+            _indexPool.push(index);
+        }
 
         if (rar instanceof AsyncResponseException) {
             Throwable t = ((AsyncResponseException) rar).getThrowable();
@@ -1321,6 +1367,15 @@ public class RemoteSlave extends ExtendedTimedStats implements Runnable, Compara
             } else {
                 _abandonedCommandIndexes.add(index);
             }
+        }
+    }
+
+    boolean releaseAbandonedIndex(String index, long generation) {
+        synchronized (_commandMonitor) {
+            if (generation != _connectionGeneration.get() || !_abandonedCommandIndexes.remove(index)) return false;
+            _timedOutChecksumIndexes.remove(index);
+            _indexPool.offer(index);
+            return true;
         }
     }
 
@@ -1371,8 +1426,9 @@ public class RemoteSlave extends ExtendedTimedStats implements Runnable, Compara
 
     public long getCheckSumForPath(String path) throws IOException,
             SlaveUnavailableException {
+        long generation = getConnectionGeneration();
         try {
-            return fetchChecksumFromIndex(SlaveManager.getBasicIssuer().issueChecksumToSlave(this, path));
+            return fetchChecksumFromIndex(SlaveManager.getBasicIssuer().issueChecksumToSlave(this, path), generation);
         } catch (RemoteIOException e) {
             throw e.getCause();
         }
@@ -1501,8 +1557,8 @@ public class RemoteSlave extends ExtendedTimedStats implements Runnable, Compara
                             GlobalContext.publishSlaveEvent(new SlaveEvent("MSGSLAVE", message, this));
                         } else {
                             synchronized (_commandMonitor) {
-                                if (_abandonedCommandIndexes.remove(ar.getIndex())) {
-                                    _indexPool.offer(ar.getIndex());
+                                if (connectionGeneration != _connectionGeneration.get()) continue;
+                                if (releaseAbandonedIndex(ar.getIndex(), connectionGeneration)) {
                                     logger.debug("Released abandoned command index {} after its late response from {}",
                                             ar.getIndex(), getName());
                                 } else {
@@ -1612,6 +1668,7 @@ public class RemoteSlave extends ExtendedTimedStats implements Runnable, Compara
         if (_indexWithCommands != null)
             _indexWithCommands.clear();
         _abandonedCommandIndexes.clear();
+        _timedOutChecksumIndexes.clear();
         if (_transfers != null)
             _transfers.clear();
         _status = null;
@@ -2100,6 +2157,9 @@ public class RemoteSlave extends ExtendedTimedStats implements Runnable, Compara
 
                 if (msg.isCompleted()) {
                     logger.info("REMERGE: queue finished");
+                    if (msg.getConnectionGeneration() == getConnectionGeneration()
+                            && msg.getRemergeStartedAt() == getRemergeSessionStartedAt())
+                        org.drftpd.master.vfs.RemergeWindows.close(getName());
                     resetInstantFullRemergeFallback();
                     // Wait for crc queue to finish
                     while (!_crcQueue.isEmpty()) {

@@ -3,6 +3,7 @@ package org.drftpd.request.master;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.drftpd.common.util.ConfigLoader;
+import org.drftpd.common.util.Bytes;
 import org.drftpd.master.permissions.Permission;
 
 import java.text.SimpleDateFormat;
