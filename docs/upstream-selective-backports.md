@@ -113,4 +113,6 @@ serialization, long filenames, SFV trust/crediting, remerge upload/copy/rename
 races, bounded checksum waits and late replies, and destination-copy retention.
 Existing metadata persistence, jobs and WebAdmin tests are included. Browser
 fixtures exercise DUPE2, cache/progress/scoring and the favicon without real wipes.
+The selected Maven verification suite passed 232 tests with no failures, errors
+or skips; the desktop/mobile browser fixture checks also passed.
 No production deployment or PB-scale throughput benchmark is performed here.
