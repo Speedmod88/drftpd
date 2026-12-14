@@ -64,9 +64,7 @@ public class SafeFileOutputStream extends OutputStream {
         Path created = null;
         FileOutputStream opened;
         try {
-            String prefix = target.getFileName().toString();
-            while (prefix.length() < 3) prefix = "x" + prefix;
-            created = Files.createTempFile(target.getParent(), prefix, ".tmp");
+            created = Files.createTempFile(target.getParent(), ".tmp-", ".tmp");
             opened = new FileOutputStream(created.toFile());
         } catch (IOException | RuntimeException | Error error) {
             if (created != null) cleanup(created, error);

@@ -116,6 +116,13 @@ public class RemoteTransfer {
         return _address.getPort();
     }
 
+    /**
+     * @return the slave this transfer runs on
+     */
+    public RemoteSlave getTransferSlave() {
+        return _rslave;
+    }
+
     public TransferStatus getTransferStatus() throws TransferFailedException {
         if (!_rslave.isOnline()) {
             throw new TransferFailedException("Slave is offline", _status);

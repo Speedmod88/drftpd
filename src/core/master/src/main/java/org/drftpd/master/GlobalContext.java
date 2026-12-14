@@ -383,7 +383,11 @@ public class GlobalContext {
     }
 
     public void reloadFtpConfig() {
-        _config.reload();
+        try {
+            _config.reload();
+        } finally {
+            Master.checkBindIPOnReload(_config.getMainProperties());
+        }
         configureReleaseEventWorkers();
     }
 
@@ -757,6 +761,7 @@ public class GlobalContext {
     public void init() {
         _config = new ConfigManager();
         reloadFtpConfig();
+        Master.getBindIP();
 
         CommitManager.getCommitManager().start();
         _timeManager = new TimeManager();

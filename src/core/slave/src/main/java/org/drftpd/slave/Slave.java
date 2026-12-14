@@ -34,6 +34,7 @@ import org.drftpd.common.network.AsyncResponse;
 import org.drftpd.common.slave.DiskStatus;
 import org.drftpd.common.slave.TransferIndex;
 import org.drftpd.common.util.ConfigLoader;
+import org.drftpd.common.util.BindAddress;
 import org.drftpd.common.util.PortRange;
 import org.drftpd.common.util.PropertyHelper;
 import org.drftpd.slave.diskselection.DiskSelectionInterface;
@@ -196,7 +197,7 @@ public class Slave extends SslConfigurationLoader {
 
     private boolean _concurrentRootIteration;
 
-    private InetAddress _bindIP;
+    private final InetAddress _bindIP;
 
     private InetAddress _slaveLanIP;
 
@@ -207,6 +208,8 @@ public class Slave extends SslConfigurationLoader {
     public Slave(Properties p) throws IOException, SSLUnavailableException {
         super(SETTING_PREFIX);
         _cfg = p;
+        _bindIP = BindAddress.resolve(p, "bind.ip", "slave.conf");
+        logger.info("'bind.ip' is {}", _bindIP == null ? "not set, using all interfaces" : _bindIP.getHostAddress());
         _controlCommandExecutor = createCommandExecutor("Slave Control Command", p,
                 "command.control.threads", 8, "command.control.queue", 256);
         _transferCommandExecutor = createCommandExecutor("Slave Transfer Command", p,
@@ -239,20 +242,6 @@ public class Slave extends SslConfigurationLoader {
         // transfers from this slave, unless pasv_addr is set on the master for this
         // slave
         String slaveName = PropertyHelper.getProperty(p, "slave.name");
-
-        // Initialize to null
-        _bindIP = null;
-        try {
-            String bindIP = PropertyHelper.getProperty(p, "bind.ip", "");
-            logger.debug("'bind.ip' has been resolved to {}", bindIP);
-            if (bindIP.length() > 0) {
-                _bindIP = InetAddress.getByName(bindIP);
-            }
-        } catch(UnknownHostException e) {
-            logger.warn("'bind.ip' is not a valid ip address");
-        } catch(Exception e) {
-            logger.error("Unknown error occurred trying to get 'bind.ip' config", e);
-        }
 
         // Initialize to null
         _slaveLanIP = null;

@@ -14,6 +14,7 @@ import org.drftpd.master.slavemanagement.RemoteSlave;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.io.FileNotFoundException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -30,6 +31,28 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class FileHandleChecksumTest {
+    @Test public void joinedScanHasBoundedWaitWithoutCancellingLeader() throws Exception {
+        BlockingChecksumRemoteSlave slave = new BlockingChecksumRemoteSlave("bounded", 9876L);
+        slave.setProperty("timeout", "20");
+        TestFileHandle file = new TestFileHandle(slave);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<Long> leader = executor.submit(file::getCheckSumFromSlave);
+            assertTrue(slave.awaitScanStarted());
+            assertThrows(NoAvailableSlaveException.class, file::getCheckSumFromSlave);
+            slave.releaseScan();
+            assertEquals(9876L, leader.get(5L, TimeUnit.SECONDS));
+            assertEquals(1, slave.getScanCount());
+        } finally { slave.releaseScan(); executor.shutdownNow(); }
+    }
+
+    @Test public void allReplicasMissingIsDifferentFromAnUnresponsiveReplica() {
+        TestFileHandle missing = new TestFileHandle(new ChecksumRemoteSlave("missing", new FileNotFoundException("gone")));
+        assertThrows(FileNotFoundException.class, missing::getCheckSumFromSlave);
+        TestFileHandle uncertain = new TestFileHandle(new ChecksumRemoteSlave("missing", new FileNotFoundException("gone")),
+                new ChecksumRemoteSlave("slow", new java.net.SocketTimeoutException("still reading")));
+        assertThrows(NoAvailableSlaveException.class, uncertain::getCheckSumFromSlave);
+    }
 
     @Test
     public void checksumLookupTriesEachAvailableReplicaOnce() throws Exception {
@@ -173,6 +196,7 @@ public class FileHandleChecksumTest {
     }
 
     private static class ChecksumRemoteSlave extends RemoteSlave {
+        @Override public void commit() { }
         protected final Long _checksum;
         protected final Exception _failure;
 

@@ -27,6 +27,7 @@ import org.drftpd.master.vfs.ObjectNotValidException;
 import org.drftpd.slave.exceptions.FileExistsException;
 
 import java.io.FileNotFoundException;
+import java.nio.charset.StandardCharsets;
 import java.util.Properties;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -39,6 +40,19 @@ import java.util.regex.Pattern;
  */
 
 public abstract class LinkType {
+    public static final int MAX_NAME_BYTES = 255;
+    private final java.util.Set<String> warnedTooLong = ConcurrentHashMap.newKeySet();
+
+    public static boolean exceedsNameLimit(String name) {
+        return name.getBytes(StandardCharsets.UTF_8).length > MAX_NAME_BYTES;
+    }
+
+    protected boolean checkNameLength(String name, String path) {
+        if (!exceedsNameLimit(name)) return true;
+        if (warnedTooLong.size() >= 1000) warnedTooLong.clear();
+        if (warnedTooLong.add(path)) logger.warn("Link not created for {}: name exceeds {} UTF-8 bytes", path, MAX_NAME_BYTES);
+        return false;
+    }
     /** Unknown verification never removes an incomplete marker. */
     boolean reconcileStatus(DirectoryHandle dir) {
         if (dir.isRoot()) return true;
@@ -303,6 +317,8 @@ public abstract class LinkType {
         }
 
         linkNameFinal = linkNameFinal.replace("${section}", sectionname);
+
+        if (!checkNameLength(linkNameFinal, dirPath)) return;
 
         DirectoryHandle linkDir = new DirectoryHandle(getDirName(targetDir));
         if (!linkDir.exists()) {

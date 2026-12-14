@@ -438,21 +438,9 @@ public class Job {
         } catch (DestinationSlaveException e) {
             if (e.getCause() instanceof FileExistsException) {
                 logger.debug("Caught FileExistsException in sending {} from {} to {}", getFile().getName(), sourceSlave.getName(), destSlave.getName(), e);
-                long remoteChecksum;
+                Long remoteChecksum = fetchDestinationChecksum(destSlave);
+                if (remoteChecksum == null) return;
                 long localChecksum;
-
-                try {
-                    String index = SlaveManager.getBasicIssuer().issueChecksumToSlave(destSlave, getFile().getPath());
-                    remoteChecksum = destSlave.fetchChecksumFromIndex(index);
-                } catch (SlaveUnavailableException e2) {
-                    logger.debug("SlaveUnavailableException from ", e2);
-                    destSlave.simpleDelete(getFile().getPath());
-                    return;
-                } catch (RemoteIOException e3) {
-                    logger.debug("RemoteIOException from ", e3);
-                    destSlave.simpleDelete(getFile().getPath());
-                    return;
-                }
 
                 try {
                     localChecksum = getFile().getCheckSum();
@@ -492,9 +480,32 @@ public class Job {
         }
     }
 
+    Long fetchDestinationChecksum(RemoteSlave destSlave) {
+        String path = getFile().getPath();
+        // read before the command is issued, so a reply wait on a connection that is gone cannot touch the new one
+        long generation = destSlave.getConnectionGeneration();
+        try {
+            String index = SlaveManager.getBasicIssuer().issueChecksumToSlave(destSlave, path);
+            return destSlave.fetchChecksumFromIndex(index, generation);
+        } catch (SlaveUnavailableException e2) {
+            logger.debug("SlaveUnavailableException from ", e2);
+            destSlave.simpleDelete(path);
+            return null;
+        } catch (RemoteIOException e3) {
+            if (e3.getCause() instanceof org.drftpd.master.exceptions.SlaveResponseTimeoutException) {
+                logger.warn("Slave {} did not send the checksum of {} in time, keeping its copy until the next attempt",
+                        destSlave.getName(), path);
+                return null;
+            }
+            logger.debug("RemoteIOException from ", e3);
+            destSlave.simpleDelete(path);
+            return null;
+        }
+    }
+
     private void logSuccess() {
         try {
-            getFile().addSlave(getDestinationSlave());
+            getFile().addSlaveAfterCopy(getDestinationSlave());
         } catch (FileNotFoundException e) {
             logger.error("File was sent with the JobManager but the file was deleted or moved during the send", e);
         }
