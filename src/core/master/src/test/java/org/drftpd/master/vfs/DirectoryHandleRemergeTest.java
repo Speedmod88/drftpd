@@ -41,6 +41,7 @@ import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -173,6 +174,58 @@ public class DirectoryHandleRemergeTest {
         while (System.currentTimeMillis() <= time) {
             Thread.onSpinWait();
         }
+    }
+
+    @Test
+    public void testCaseOnlyDirectoryDuplicatesDoNotTriggerCaseThree() throws Exception {
+        RemoteSlave slave = new RemoteSlave("caseA");
+        VirtualFileSystemDirectory parent = createDir(vfs.getRoot(), "RemergeCaseThree");
+        VirtualFileSystemDirectory child = createDir(parent, "Example.PD.WEB");
+        createFile(child, "episode.rar", 100L, slave.getName());
+        createFile(createDir(parent, "Zulu"), "other.rar", 20L, slave.getName());
+
+        remerge("/RemergeCaseThree", slave,
+                new LightRemoteInode("Example.PD.WEB", "drftpd", "drftpd", true, LONG_AGO, 0),
+                new LightRemoteInode("Example.Pd.WEB", "drftpd", "drftpd", true, LONG_AGO, 0),
+                new LightRemoteInode("Zulu", "drftpd", "drftpd", true, LONG_AGO, 0));
+
+        assertEquals(Set.of(slave.getName()), slavesOf("/RemergeCaseThree/Example.PD.WEB/episode.rar"));
+        assertEquals(Set.of(slave.getName()), slavesOf("/RemergeCaseThree/Zulu/other.rar"));
+    }
+
+    @Test
+    public void testCaseOnlyDirectoryDuplicatesDoNotTriggerCaseTwo() throws Exception {
+        RemoteSlave slave = new RemoteSlave("caseB");
+        VirtualFileSystemDirectory parent = createDir(vfs.getRoot(), "RemergeCaseTwo");
+        createFile(createDir(parent, "Example.WEB"), "episode.rar", 100L, slave.getName());
+
+        remerge("/RemergeCaseTwo", slave,
+                new LightRemoteInode("Example.WEB", "drftpd", "drftpd", true, LONG_AGO, 0),
+                new LightRemoteInode("example.web", "drftpd", "drftpd", true, LONG_AGO, 0));
+
+        assertEquals(Set.of(slave.getName()), slavesOf("/RemergeCaseTwo/Example.WEB/episode.rar"));
+    }
+
+    @Test
+    public void testGenuinelyMissingDirectoryStillRequiresFullRemerge() throws Exception {
+        RemoteSlave slave = new RemoteSlave("caseMissing");
+        createDir(vfs.getRoot(), "RemergeMissingChild");
+        assertThrows(PartialRemergeDirectoryException.class, () -> remerge("/RemergeMissingChild", slave,
+                new LightRemoteInode("Unscanned", "drftpd", "drftpd", true, LONG_AGO, 0)));
+    }
+
+    @Test
+    public void testDirectoryDeduplicationRetainsRegularFilesAndTheirOrder() {
+        LightRemoteInode directory = new LightRemoteInode("Example", "drftpd", "drftpd", true, LONG_AGO, 0);
+        LightRemoteInode duplicate = new LightRemoteInode("example", "drftpd", "drftpd", true, LONG_AGO, 0);
+        LightRemoteInode firstFile = new LightRemoteInode("Example", LONG_AGO, 10);
+        LightRemoteInode secondFile = new LightRemoteInode("example", LONG_AGO, 20);
+        List<LightRemoteInode> input = List.of(directory, duplicate, firstFile, secondFile);
+        List<LightRemoteInode> result = new ArrayList<>();
+        new DirectoryHandle("/listing").uniqueRemergeDirectories(input, new RemoteSlave("caseFiles"))
+                .forEachRemaining(result::add);
+        assertEquals(List.of(directory, firstFile, secondFile), result);
+        assertEquals(4, input.size());
     }
 
     @Test
