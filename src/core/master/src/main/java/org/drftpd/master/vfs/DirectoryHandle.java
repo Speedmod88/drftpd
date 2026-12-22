@@ -683,6 +683,21 @@ public class DirectoryHandle extends InodeHandle implements DirectoryHandleInter
         remerge(files, remoteSlave, lastModified, remoteSlave.getRemergeStartedAt());
     }
 
+    Iterator<LightRemoteInode> uniqueRemergeDirectories(List<LightRemoteInode> files, RemoteSlave remoteSlave) {
+        Set<String> directoryNames = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        // Linux slaves can report case-only siblings; the VFS has only one slot for both names.
+        // Filter this directory listing lazily, retaining files and the child-first scan protocol.
+        return files.stream().filter(inode -> {
+            if (!inode.isDirectory() || directoryNames.add(inode.getName())) {
+                return true;
+            }
+            logger.warn("Ignoring duplicate directory entry in remerge listing: slave={}, parent={}, directory={}; "
+                            + "VFS names are case-insensitive. No physical files changed",
+                    remoteSlave.getName(), getPath(), inode.getName());
+            return false;
+        }).iterator();
+    }
+
     public void remerge(List<LightRemoteInode> files, RemoteSlave remoteSlave, long lastModified,
                         long remergeStartedAt) throws IOException {
         logger.debug("[{}][{}] Handling remerge request", getPath(), remoteSlave.getName());
@@ -691,7 +706,7 @@ public class DirectoryHandle extends InodeHandle implements DirectoryHandleInter
                     getPath(), remoteSlave.getName());
             return;
         }
-        Iterator<LightRemoteInode> sourceItr = files.iterator();
+        Iterator<LightRemoteInode> sourceItr = uniqueRemergeDirectories(files, remoteSlave);
         // source comes pre-sorted from the slave
         List<InodeHandle> destinationList = null;
         try {
